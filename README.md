@@ -7,6 +7,7 @@ A self-hosted browser app for Leneda electricity and gas, utility bills, vehicle
 Clone this repository on the host that will store the records. Create a local configuration from the example.
 
 ```sh
+cd ~
 git clone https://github.com/AlessandroTugnetti/utilities-dashboard.git
 cd utilities-dashboard
 cp .env.example .env
@@ -14,7 +15,7 @@ chmod 600 .env
 mkdir -p data logs
 ```
 
-**macOS with Python 3.14.** Install the dashboard as a login service once. Open [the local dashboard](http://127.0.0.1:8501/) in your browser after installation. The service starts when you sign in and restarts after a crash.
+**macOS with Python 3.14.** Install the dashboard as a login service once. Keep the checkout and its data in locations the background service can access. For example, use `~/utilities-dashboard` for the checkout and `~/Library/Application Support/Utilities Dashboard` for a separate data directory. macOS privacy controls can block a background service from reading Desktop or Documents. Open [the local dashboard](http://127.0.0.1:8501/) in your browser after installation. The service starts when you sign in and restarts after a crash.
 
 ```sh
 python3.14 -m venv .venv
