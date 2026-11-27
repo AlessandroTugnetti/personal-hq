@@ -201,7 +201,8 @@ async def write_view(request: Request):
             raise ClientInput("Submit a form from the dashboard.")
         if action == "freeze":
             note = text_field(payload, "note")
-            await run_in_threadpool(add_event, note)
+            path = load_settings().paths.data_dir / "starlink" / "monitor.sqlite3"
+            await run_in_threadpool(add_event, note, path=path)
         else:
             await run_in_threadpool(vehicle_write, action, payload)
         return JSONResponse({"message": "Saved."})

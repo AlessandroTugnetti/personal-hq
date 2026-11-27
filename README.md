@@ -30,7 +30,7 @@ Run the last command again to restart after configuration changes. Use `uninstal
 
 | Module | Setup |
 | --- | --- |
-| Leneda | In `.env`, set `LENEDA_API_KEY`, `LENEDA_ENERGY_ID`, and the metering point for electricity and/or gas. Set `LENEDA_COMPANY_ID` when needed. The example lists the default time zone, start date, and gas OBIS codes. Restart the dashboard and click **Refresh Leneda**. |
+| Leneda | In `.env`, set `LENEDA_API_KEY`, `LENEDA_ENERGY_ID`, and the metering point for electricity and/or gas. Set `LENEDA_COMPANY_ID` when needed. The example lists the default time zone, start date, and gas OBIS codes. Restart the dashboard and click **Refresh readings**. |
 | Invoices | Open **Bills** and select an electricity, energy-sharing, or gas PDF. The parsers cover specific text-based invoice layouts. A scanned invoice may need OCR and a different layout may need a new parser. |
 | Vehicle | Open **Vehicle** to log refueling and maintenance or update task completion. Import an existing profile, history, or plan using the CSV importer below. |
 | Starlink | On the monitored connection, install `requirements-starlink.lock` in a separate environment and run `scripts/starlink_monitor.py`. The bundled installer in `scripts/starlink_service.py` uses macOS launchd. The dashboard reads stored dish, router, and probe history and can record an interruption note. |

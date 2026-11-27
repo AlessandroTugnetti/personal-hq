@@ -4,6 +4,8 @@ from dataclasses import dataclass
 from pathlib import Path
 import os
 
+from dotenv import load_dotenv
+
 
 @dataclass(frozen=True)
 class ProjectPaths:
@@ -29,7 +31,10 @@ class ProjectPaths:
 
 def get_paths(root: Path | None = None) -> ProjectPaths:
     project_root = Path(root or Path(__file__).resolve().parents[1]).resolve()
-    external_data = os.environ.get("UTILITIES_DATA_DIR") if root is None else None
+    external_data = None
+    if root is None:
+        load_dotenv(project_root / ".env")
+        external_data = os.environ.get("UTILITIES_DATA_DIR")
     data_dir = Path(external_data).expanduser().resolve() if external_data else project_root / "data"
     return ProjectPaths(
         root=project_root,

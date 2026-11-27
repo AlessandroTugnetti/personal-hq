@@ -232,6 +232,10 @@ def telemetry_figure(rows, columns, title, unit, *, time_field="time", time_unit
 
 
 def telemetry(query):
+    data_dir = load_settings().paths.data_dir / "starlink"
+    dish_db = data_dir / "dish.sqlite3"
+    monitor_db = data_dir / "monitor.sqlite3"
+    router_db = data_dir / "router.sqlite3"
     end = datetime.now(timezone.utc)
     start = end - timedelta(days=1)
     if query.get("start"):
@@ -253,20 +257,23 @@ def telemetry(query):
         fig = go.Figure()
         for anchor in dates(query, "anchor") or [date.today()]:
             first, last = period_bounds(period, anchor, hour=int(query.get("hour") or 0))
-            rows = star.history_series(first.timestamp(), last.timestamp(), 60 if period in {"Hour", "Day"} else 3600)
+            rows = star.history_series(first.timestamp(), last.timestamp(), 60 if period in {"Hour", "Day"} else 3600,
+                                       path=dish_db)
             if rows:
                 fig.add_scatter(x=axis_labels(period, 3600), y=profile(rows, period, field).value.tolist(),
                                 name=period_label(period, first), mode="lines+markers")
         fig.update_layout(title=f"{metric} by {period.lower()}", yaxis_title=unit)
         figures.append(fig)
     elif mode == "dish":
-        rows = star.history_series(start, end, bucket)
-        annotations = star.events(int(start * 1000), int(end * 1000))
-        summary = star.history_summary(start, end)
+        rows = star.history_series(start, end, bucket, path=dish_db)
+        annotations = star.events(int(start * 1000), int(end * 1000), path=monitor_db)
+        summary = star.history_summary(start, end, path=dish_db)
         metrics = {key.replace("_", " ").title(): f"{value:,.2f}" for key, value in summary.items()
                    if value is not None and key not in {"first_time", "last_time", "drop_fraction"}}
         if summary.get("drop_fraction") is not None:
             metrics["Ping loss"] = f"{summary['drop_fraction']:.2%}"
+        if last_sample := summary.get("last_time"):
+            metrics["Latest sample in range"] = datetime.fromtimestamp(last_sample, timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
         for columns, title, unit in (
             ([("latency_ms", "Mean"), ("max_latency_ms", "Maximum")], "Dish latency", "ms"),
             ([("loss_pct", "Mean"), ("worst_loss_pct", "Worst")], "Dish ping loss", "%"),
@@ -275,21 +282,21 @@ def telemetry(query):
         ):
             figures.append(telemetry_figure(rows, columns, title, unit, bucket=bucket, events=annotations))
         tables = [table("Video freeze notes", pd.DataFrame(annotations)),
-                  table("Full-loss episodes", pd.DataFrame(star.loss_episodes(start, end)))]
+                  table("Full-loss episodes", pd.DataFrame(star.loss_episodes(start, end, path=dish_db)))]
     elif mode == "probes":
-        rows = star.probe_series(int(start * 1000), int(end * 1000), bucket * 1000)
+        rows = star.probe_series(int(start * 1000), int(end * 1000), bucket * 1000, path=monitor_db)
         for target in sorted({row["target"] for row in rows}):
             selected = [row for row in rows if row["target"] == target]
             for column, unit in (("latency_ms", "ms"), ("loss_pct", "%")):
                 figures.append(telemetry_figure(selected, [(column, column.replace("_", " "))], f"{target} {column.split('_')[0]}",
                                                 unit, time_field="time_ms", time_unit="ms", bucket=bucket))
     elif mode == "devices":
-        devices = clients.inventory(int(start), int(end))
+        devices = clients.inventory(int(start), int(end), path=router_db)
         tables = [table("Observed devices", pd.DataFrame([{key: value for key, value in row.items() if key != "payload"} for row in devices]))]
         names = {row["client_key"]: row["name"] or row["client_key"] for row in devices}
         device = query.get("device") or next(iter(names), "")
         if device in names:
-            rows = clients.series(device, int(start), int(end), max(5, bucket))
+            rows = clients.series(device, int(start), int(end), max(5, bucket), path=router_db)
             for columns, title, unit in (
                 ([("rx_mbps", "RX"), ("tx_mbps", "TX")], "Device traffic", "Mbps"),
                 ([("rssi", "Signal"), ("worst_rssi", "Worst signal")], "Wi-Fi signal", "dBm"),

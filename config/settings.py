@@ -42,7 +42,8 @@ class Settings:
 def load_settings(root: Path | None = None) -> Settings:
     paths = get_paths(root)
     ensure_project_directories(paths)
-    load_dotenv(paths.root / ".env")
+    if root is not None:
+        load_dotenv(paths.root / ".env")
     return Settings(
         api_key=os.getenv("LENEDA_API_KEY", "").strip(),
         energy_id=os.getenv("LENEDA_ENERGY_ID", "").strip(),

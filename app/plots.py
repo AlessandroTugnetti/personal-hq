@@ -1186,6 +1186,8 @@ def _prepare_bills_frame(dataframe: pd.DataFrame) -> pd.DataFrame:
     for column in ("exceedance_unit_price_source", "exceedance_eur_source"):
         if column in frame.columns:
             frame[column] = frame[column].astype("string")
+    if "month" not in frame.columns:
+        frame["month"] = frame["period_end"].dt.strftime("%Y-%m")
     return frame.sort_values("period_end").reset_index(drop=True)
 
 
@@ -1225,7 +1227,8 @@ def build_bills_decomposition_figure(dataframe: pd.DataFrame) -> go.Figure:
         if prepared.empty:
             return apply_dashboard_layout(fig, "Bill decomposition")
         for column, label, color in columns:
-            fig.add_trace(go.Bar(x=prepared["period_end"], y=prepared[column], name=label, marker_color=color))
+            if column in prepared.columns:
+                fig.add_trace(go.Bar(x=prepared["period_end"], y=prepared[column], name=label, marker_color=color))
         fig.update_layout(barmode="stack")
         fig.update_xaxes(title_text="Billing month")
         fig.update_yaxes(title_text="EUR")
@@ -1302,9 +1305,10 @@ def _monthly_supplier_energy_tariff(dataframe: pd.DataFrame) -> pd.DataFrame:
         return pd.DataFrame(columns=["period_end", "supplier_energy_tariff_eur_per_kwh"])
     frame["period_end"] = frame["period_end"].dt.to_period("M").dt.to_timestamp("M")
     quantity = pd.to_numeric(frame["consumption_kwh"], errors="coerce")
-    printed_tariff = pd.to_numeric(frame.get("energie_consommation_jour_unit_price"), errors="coerce")
+    amounts = frame.reindex(columns=["energie_consommation_jour_unit_price", "energy_amount_eur"])
+    printed_tariff = pd.to_numeric(amounts["energie_consommation_jour_unit_price"], errors="coerce")
     printed_tariff = printed_tariff.where(printed_tariff <= 1, printed_tariff * 0.01)
-    derived_tariff = pd.to_numeric(frame.get("energy_amount_eur"), errors="coerce") / quantity.replace(0, np.nan)
+    derived_tariff = pd.to_numeric(amounts["energy_amount_eur"], errors="coerce") / quantity.replace(0, np.nan)
     frame["_unit_price"] = printed_tariff.fillna(derived_tariff)
     frame["_quantity"] = quantity
     frame = frame.loc[frame["_unit_price"].notna() & frame["_quantity"].notna() & frame["_quantity"].gt(0)].copy()
@@ -1868,7 +1872,7 @@ def build_exceedance_unit_price_plot(dataframe: pd.DataFrame) -> go.Figure:
 
     def _builder():
         fig = go.Figure()
-        if prepared.empty:
+        if prepared.empty or not {"exceedance_unit_price_source", "exceedance_unit_price_ct_per_kwh"}.issubset(prepared):
             return apply_dashboard_layout(fig, "Monthly exceedance unit price over time")
         observed = prepared[prepared["exceedance_unit_price_source"].eq("observed_invoice")]
         imputed = prepared[prepared["exceedance_unit_price_source"].eq("imputed_schedule")]
@@ -1941,7 +1945,7 @@ def build_gas_advance_tariff_plot(dataframe: pd.DataFrame) -> go.Figure:
 
     def _builder():
         fig = go.Figure()
-        if prepared.empty:
+        if prepared.empty or "advance_tariff_eur_per_m3_htva" not in prepared:
             return apply_dashboard_layout(fig, "Gas tariff EUR/m3 over time")
         fig.add_trace(
             go.Scatter(
@@ -1979,7 +1983,7 @@ def build_gas_missingness_figure(dataframe: pd.DataFrame) -> go.Figure:
             "reseau_composante_volume_htva",
             "taxe_co2_htva",
         ]
-        missing_share = prepared[fields].isna().mean().mul(100.0).reset_index()
+        missing_share = prepared.reindex(columns=fields).isna().mean().mul(100.0).reset_index()
         missing_share.columns = ["field", "missing_share"]
         fig.add_trace(go.Bar(x=missing_share["field"], y=missing_share["missing_share"], marker_color="#c1121f", name="Missing share"))
         fig.update_xaxes(title_text="Gas invoice field")
@@ -2009,7 +2013,7 @@ def build_gas_field_availability_figure(dataframe: pd.DataFrame) -> go.Figure:
             "reseau_composante_volume_htva",
             "taxe_co2_htva",
         ]
-        completeness = prepared[fields].notna().astype(int)
+        completeness = prepared.reindex(columns=fields).notna().astype(int)
         completeness.index = prepared["month"].astype(str)
         fig.add_trace(go.Heatmap(z=completeness.to_numpy(), x=fields, y=completeness.index.tolist(), colorscale="YlGn", colorbar={"title": "Present"}))
         fig.update_xaxes(title_text="Gas invoice field")
@@ -2070,7 +2074,8 @@ def build_bills_share_figure(dataframe: pd.DataFrame) -> go.Figure:
             ("fixed_charge_share_of_bill", "Fixed-charge share", "#6a4c93"),
             ("taxes_net_share_of_bill", "Taxes/net share", "#f4b400"),
         ]:
-            fig.add_trace(go.Scatter(x=prepared["period_end"], y=prepared[column] * 100.0, mode="lines+markers", name=label, line={"color": color, "width": 2.5}))
+            if column in prepared.columns:
+                fig.add_trace(go.Scatter(x=prepared["period_end"], y=prepared[column] * 100.0, mode="lines+markers", name=label, line={"color": color, "width": 2.5}))
         fig.update_xaxes(title_text="Billing month")
         fig.update_yaxes(title_text="% of bill")
         return apply_dashboard_layout(fig, "Component shares of bill")
@@ -2084,11 +2089,13 @@ def build_bills_energy_network_tax_share_figure(dataframe: pd.DataFrame) -> go.F
 
     def _builder():
         fig = go.Figure()
-        if prepared.empty:
-            return apply_dashboard_layout(fig, "Energy vs network vs taxes shares")
-        fig.add_trace(go.Bar(x=prepared["period_end"], y=prepared["energy_share_of_bill"] * 100.0, name="Energy", marker_color="#1f3a93"))
-        fig.add_trace(go.Bar(x=prepared["period_end"], y=prepared["network_share_of_bill"] * 100.0, name="Network", marker_color="#2b9348"))
-        fig.add_trace(go.Bar(x=prepared["period_end"], y=prepared["taxes_net_share_of_bill"] * 100.0, name="Taxes/net", marker_color="#f4b400"))
+        for column, label, color in [
+            ("energy_share_of_bill", "Energy", "#1f3a93"),
+            ("network_share_of_bill", "Network", "#2b9348"),
+            ("taxes_net_share_of_bill", "Taxes/net", "#f4b400"),
+        ]:
+            if column in prepared.columns:
+                fig.add_trace(go.Bar(x=prepared["period_end"], y=prepared[column] * 100.0, name=label, marker_color=color))
         fig.update_layout(barmode="stack")
         fig.update_xaxes(title_text="Billing month")
         fig.update_yaxes(title_text="% of bill")
@@ -2116,7 +2123,7 @@ def build_bills_missingness_figure(dataframe: pd.DataFrame) -> go.Figure:
             "compensation_fund_eur",
             "electricity_tax_eur",
         ]
-        missing_share = prepared[fields].isna().mean().mul(100.0).reset_index()
+        missing_share = prepared.reindex(columns=fields).isna().mean().mul(100.0).reset_index()
         missing_share.columns = ["field", "missing_share"]
         fig.add_trace(go.Bar(x=missing_share["field"], y=missing_share["missing_share"], marker_color="#c1121f", name="Missing share"))
         fig.update_xaxes(title_text="Bill field")
@@ -2145,7 +2152,7 @@ def build_bills_field_availability_figure(dataframe: pd.DataFrame) -> go.Figure:
             "compensation_fund_eur",
             "electricity_tax_eur",
         ]
-        completeness = prepared[fields].notna().astype(int)
+        completeness = prepared.reindex(columns=fields).notna().astype(int)
         completeness.index = prepared["month"].astype(str)
         fig.add_trace(go.Heatmap(z=completeness.to_numpy(), x=fields, y=completeness.index.tolist(), colorscale="YlGn", colorbar={"title": "Present"}))
         fig.update_xaxes(title_text="Bill field")

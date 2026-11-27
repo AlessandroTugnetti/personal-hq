@@ -1,9 +1,10 @@
 """Exercise the dashboard over ASGI without provider calls or real ledgers."""
 import asyncio
 import json
+import sqlite3
 
 from app import dashboard
-from config import settings
+from config import paths, settings
 from pipelines.process_c3 import migrate_legacy_c3
 from utils.car_data import load_car_data
 
@@ -53,6 +54,70 @@ def test_empty_dashboard_opens_all_modules():
         assert status == 200, (view, options, body)
         assert isinstance(json.loads(body), dict)
     assert not list(settings.load_settings().paths.data_dir.rglob("*.csv"))
+
+
+def test_native_dashboard_loads_external_data_directory(monkeypatch, tmp_path):
+    target = tmp_path / "private"
+    monkeypatch.delenv("UTILITIES_DATA_DIR", raising=False)
+
+    def load_environment(_):
+        monkeypatch.setenv("UTILITIES_DATA_DIR", str(target))
+
+    monkeypatch.setattr(paths, "load_dotenv", load_environment)
+    assert paths.get_paths().c3_master == target / "c3" / "c3_master.csv"
+    assert paths.get_paths(tmp_path).data_dir == tmp_path / "data"
+
+
+def test_populated_energy_and_bill_views():
+    data = settings.load_settings().paths
+    data.electricity_master.write_text(
+        "timestamp,consumption_kwh,power_kw,source\n"
+        "2025-01-01T12:00:00+01:00,0.5,2,leneda_electricity\n"
+        "2025-01-01T12:15:00+01:00,0.75,3,leneda_electricity\n", encoding="utf-8",
+    )
+    data.gas_master.write_text(
+        "timestamp,gas_volume_m3,gas_energy_kwh,source\n"
+        "2025-01-01T12:00:00+01:00,0.2,2,leneda_gas\n"
+        "2025-01-01T12:15:00+01:00,0.3,3,leneda_gas\n", encoding="utf-8",
+    )
+    data.electricity_bills_master.write_text(
+        "invoice_no,period_start,period_end,total_bill_eur,consumption_kwh\n"
+        "DEMO-01,2025-01-01,2025-01-31,25,100\n", encoding="utf-8",
+    )
+    data.gas_bills_master.write_text(
+        "invoice_no,period_start,period_end,invoice_kind,gaz_ttc,total_consumption_m3\n"
+        "DEMO-02,2025-01-01,2025-01-31,annual_settlement,50,25\n", encoding="utf-8",
+    )
+    app = dashboard.create_app()
+    for kind in ("electricity", "gas"):
+        for view in ("overview", "comparison", "intraday", "heatmaps"):
+            status, body = request(app, "/api/view/energy", query=f"kind={kind}&view={view}")
+            assert status == 200, (kind, view, body)
+            assert any(figure["data"] for figure in json.loads(body)["figures"]), (kind, view)
+        status, body = request(app, "/api/view/bills", query=f"kind={kind}")
+        assert status == 200, (kind, body)
+        assert b"DEMO-" in body
+
+
+def test_populated_starlink_reads_and_writes_inside_data_directory():
+    storage = settings.load_settings().paths.data_dir / "starlink"
+    storage.mkdir()
+    with sqlite3.connect(storage / "dish.sqlite3") as conn:
+        conn.executescript("""
+            CREATE TABLE history (time INTEGER, id TEXT, counter INTEGER, pop_ping_latency_ms REAL,
+              pop_ping_drop_rate REAL, downlink_throughput_bps REAL, uplink_throughput_bps REAL, power_w REAL);
+            INSERT INTO history VALUES (1735689600, 'synthetic', 1, 20, 0, 1000000, 200000, 30);
+        """)
+    app = dashboard.create_app()
+    status, body = request(app, "/api/write/freeze", method="POST", headers={"x-utilities-action": "dashboard"},
+                           body=b'{"note":"Synthetic test interruption"}')
+    assert status == 200, body
+    assert (storage / "monitor.sqlite3").is_file()
+    status, body = request(app, "/api/view/starlink", query="view=dish&start=2025-01-01&end=2025-01-01")
+    assert status == 200, body
+    result = json.loads(body)
+    assert result["metrics"]["Latest sample in range"] == "2025-01-01 00:00 UTC"
+    assert len(result["figures"]) == 4 and result["figures"][0]["data"]
 
 
 def test_vehicle_import_post_and_export(tmp_path):
