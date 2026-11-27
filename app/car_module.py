@@ -347,7 +347,8 @@ def _fueling_table(data: CarDataBundle) -> pd.DataFrame:
     if frame.empty:
         return frame
     frame["date"] = pd.to_datetime(frame["date"], errors="coerce")
-    return frame.loc[:, ["date", "OdometerKM", "Liters", "TotalCost", "PricePerLiter", "StationBrand", "Notes"]].sort_values("date", ascending=False)
+    columns = ["date", "OdometerKM", "Liters", "TotalCost", "PricePerLiter", "StationBrand", "Notes"]
+    return frame.reindex(columns=columns).sort_values("date", ascending=False)
 
 
 def _fueling_insights(fueling: pd.DataFrame) -> dict[str, object]:

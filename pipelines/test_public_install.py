@@ -143,6 +143,12 @@ def test_vehicle_import_post_and_export(tmp_path):
     headers = {"x-utilities-action": "dashboard"}
     _, body = request(app, "/api/view/vehicle")
     assert b"Example Hybrid" in body
+    status, body = request(app, "/api/view/vehicle", query="view=fueling")
+    assert status == 200, body
+    fueling = json.loads(body)
+    assert len(fueling["figures"][0]["data"]) == 2
+    entry = fueling["tables"][0]["rows"][0]
+    assert entry["PricePerLiter"] is None and entry["Notes"] is None
     status, body = request(app, "/api/write/fueling", method="POST", headers=headers,
                            body=b'{"date":"2025-01-15","odometer_km":1300,"liters":23,"total_cost":35}')
     assert status == 200, body
