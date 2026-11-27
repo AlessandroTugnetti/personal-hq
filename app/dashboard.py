@@ -1,0 +1,253 @@
+"""Loopback web server for the private dashboard."""
+from __future__ import annotations
+
+from datetime import date
+from functools import lru_cache
+import json
+from math import isfinite
+import os
+from pathlib import Path
+from threading import RLock
+
+import pandas as pd
+from pdfminer.pdfexceptions import PDFException
+from pdfplumber.utils.exceptions import PdfminerException
+from plotly.io import to_json
+from plotly.offline import get_plotlyjs
+from starlette.applications import Starlette
+from starlette.concurrency import run_in_threadpool
+from starlette.middleware.base import BaseHTTPMiddleware
+from starlette.requests import Request
+from starlette.responses import FileResponse, JSONResponse, PlainTextResponse, Response
+from starlette.routing import Route
+from starlette.staticfiles import StaticFiles
+import uvicorn
+
+from app import callbacks, views
+from config.settings import load_settings
+from utils.car_data import append_fueling_entry, append_maintenance_entry, set_todo_completion
+from utils.data_loader import load_energy_data
+from utils.starlink_store import add_event
+
+STATIC = Path(__file__).with_name("static")
+STATE_LOCK = RLock()
+MAX_PDF = 20 * 1024 * 1024
+VIEWS = {"status": lambda _: views.status(), "energy": views.energy, "bills": views.bills,
+         "vehicle": views.vehicle, "starlink": views.telemetry}
+CSP = ("default-src 'self'; script-src 'self' blob:; style-src 'self' 'unsafe-inline'; "
+       "img-src 'self' data: blob:; worker-src 'self' blob:; object-src 'none'; "
+       "base-uri 'none'; frame-ancestors 'none'; form-action 'self'")
+
+
+class ClientInput(ValueError):
+    """An input error that can safely be displayed."""
+
+
+def encode(document):
+    if "figures" in document:
+        document["figures"] = [json.loads(to_json(figure)) for figure in document["figures"]]
+    return JSONResponse(document)
+
+
+async def home(request):
+    return FileResponse(STATIC / "index.html")
+
+
+@lru_cache(maxsize=1)
+def plotly_asset():
+    return get_plotlyjs().encode("utf-8")
+
+
+def plotly_script(request):
+    return Response(plotly_asset(), media_type="text/javascript")
+
+
+def health(request):
+    return PlainTextResponse("ok")
+
+
+def read_view(request):
+    name = request.path_params["name"]
+    if name not in VIEWS:
+        return JSONResponse({"error": "Unknown dashboard section."}, status_code=404)
+    with STATE_LOCK:
+        try:
+            return encode(VIEWS[name](request.query_params))
+        except (ValueError, OverflowError):
+            return JSONResponse({"error": "Check the selected dates and display options."}, status_code=400)
+
+
+def csv_download(request):
+    kind = request.path_params["kind"]
+    with STATE_LOCK:
+        if kind in {"electricity", "gas"}:
+            data = load_energy_data(kind).to_csv(index=False)
+            return Response(data, media_type="text/csv", headers={
+                "Content-Disposition": f'attachment; filename="{kind}-readings.csv"'})
+        if kind in {"vehicle", "electricity-invoices", "sharing-invoices", "gas-invoices", "gas-tariffs"}:
+            paths = load_settings().paths
+            source = {"vehicle": paths.c3_master, "electricity-invoices": paths.electricity_bills_master,
+                      "sharing-invoices": paths.electricity_sharing_bills_master, "gas-invoices": paths.gas_bills_master,
+                      "gas-tariffs": paths.gas_advances_master}[kind]
+            if source.is_file():
+                return FileResponse(source, media_type="text/csv", filename=f"{kind}.csv")
+            return PlainTextResponse("No records to export.", status_code=404)
+        return PlainTextResponse("Unknown export.", status_code=404)
+
+
+async def bounded_body(request, limit):
+    length = request.headers.get("content-length", "")
+    if length and (not length.isdecimal() or len(length) > 10 or int(length) > limit):
+        raise ClientInput("The upload is too large.")
+    data = bytearray()
+    async for chunk in request.stream():
+        data.extend(chunk)
+        if len(data) > limit:
+            raise ClientInput("The upload is too large.")
+    return bytes(data)
+
+
+def refresh():
+    with STATE_LOCK:
+        callbacks.refresh_canonical_datasets()
+        return views.status()
+
+
+def import_invoice(kind, filename, content):
+    with STATE_LOCK:
+        if kind == "electricity":
+            return len(callbacks.append_uploaded_invoice(filename, content))
+        if kind == "sharing":
+            return len(callbacks.append_uploaded_sharing_invoice(filename, content))
+        gas_types = {"gas": "auto", "gas-settlement": "annual_settlement", "gas-advance": "monthly_advance"}
+        if kind in gas_types:
+            bills, advances = callbacks.append_uploaded_gas_decompte(filename, content, gas_types[kind])
+            return len(bills) + len(advances)
+        raise ClientInput("Choose an invoice type.")
+
+
+def text_field(payload, field, limit=1000):
+    value = payload.get(field, "")
+    if not isinstance(value, str) or len(value) > limit:
+        raise ClientInput(f"Check {field.replace('_', ' ')}.")
+    return value.strip()
+
+
+def number(payload, field, *, optional=False):
+    value = payload.get(field)
+    if optional and value in (None, ""):
+        return None
+    try:
+        if isinstance(value, bool):
+            raise TypeError
+        value = float(value)
+    except (TypeError, ValueError, OverflowError):
+        raise ClientInput(f"Enter a valid {field.replace('_', ' ')}.") from None
+    if not isfinite(value) or value < 0:
+        raise ClientInput(f"Enter a non-negative {field.replace('_', ' ')}.")
+    return value
+
+
+def vehicle_write(kind, payload):
+    with STATE_LOCK:
+        if kind == "tasks":
+            record = text_field(payload, "record_type", 40)
+            completed = payload.get("completed")
+            if record not in {"compliance", "plan"} or not isinstance(completed, bool):
+                raise ClientInput("Choose an existing vehicle task.")
+            set_todo_completion(record_type=record, record_id=text_field(payload, "record_id", 120),
+                                completed=completed, completed_source="Manual")
+            return
+        try:
+            when = pd.Timestamp(date.fromisoformat(text_field(payload, "date", 10)))
+        except ValueError:
+            raise ClientInput("Enter a valid date.") from None
+        odometer = number(payload, "odometer_km")
+        notes = text_field(payload, "notes")
+        if kind == "fueling":
+            append_fueling_entry(event_date=when, odometer_km=odometer, notes=notes,
+                                 liters=number(payload, "liters"), total_cost=number(payload, "total_cost"),
+                                 station_brand=text_field(payload, "station_brand", 120))
+        elif kind == "maintenance":
+            append_maintenance_entry(event_date=when, odometer_km=odometer, notes=notes,
+                                     subtype=text_field(payload, "subtype", 120), vendor_name=text_field(payload, "vendor_name", 120),
+                                     document_ref=text_field(payload, "document_ref", 160),
+                                     labor_cost=number(payload, "labor_cost", optional=True),
+                                     parts_cost=number(payload, "parts_cost", optional=True),
+                                     total_cost=number(payload, "total_cost", optional=True))
+        else:
+            raise ClientInput("Choose a vehicle entry type.")
+
+
+async def write_view(request: Request):
+    # A cross-origin browser cannot send this header without a CORS grant.
+    if request.headers.get("x-utilities-action") != "dashboard":
+        return JSONResponse({"error": "Open the dashboard to submit this action."}, status_code=403)
+    action = request.path_params["action"]
+    try:
+        if action == "refresh":
+            return JSONResponse(await run_in_threadpool(refresh))
+        if action in {"electricity", "sharing", "gas", "gas-settlement", "gas-advance"}:
+            content = await bounded_body(request, MAX_PDF)
+            if not content.startswith(b"%PDF-"):
+                raise ClientInput("Choose a PDF invoice.")
+            filename = Path(request.headers.get("x-utilities-filename", "invoice.pdf")).name
+            count = await run_in_threadpool(import_invoice, action, filename[:180], content)
+            if not count:
+                raise ClientInput("No supported invoice rows were found in this PDF.")
+            return JSONResponse({"message": f"Imported {count} invoice rows."})
+        payload = json.loads(await bounded_body(request, 16_384))
+        if not isinstance(payload, dict):
+            raise ClientInput("Submit a form from the dashboard.")
+        if action == "freeze":
+            note = text_field(payload, "note")
+            await run_in_threadpool(add_event, note)
+        else:
+            await run_in_threadpool(vehicle_write, action, payload)
+        return JSONResponse({"message": "Saved."})
+    except ClientInput as exc:
+        return JSONResponse({"error": str(exc)}, status_code=400)
+    except (ValueError, KeyError, PDFException, PdfminerException):
+        return JSONResponse({"error": "The record could not be processed. Check the input or the local log."}, status_code=422)
+
+
+def create_app(*, owner_login="", remote_host=""):
+    application = Starlette(routes=[
+        Route("/", home), Route("/health", health), Route("/plotly.js", plotly_script),
+        Route("/api/view/{name}", read_view), Route("/api/export/{kind}.csv", csv_download),
+        Route("/api/write/{action}", write_view, methods=["POST"]),
+    ])
+    application.mount("/static", StaticFiles(directory=STATIC), name="static")
+
+    async def protect(request, call_next):
+        host = (request.url.hostname or "").lower()
+        local = host in {"127.0.0.1", "localhost"}
+        if not (local or (remote_host and host == remote_host)):
+            response = PlainTextResponse("Dashboard host is not configured.", status_code=400)
+        elif owner_login and request.url.path != "/health" and request.headers.get("tailscale-user-login") != owner_login:
+            response = PlainTextResponse("This dashboard requires the configured owner account.", status_code=403)
+        else:
+            response = await call_next(request)
+        response.headers.update({
+            "Content-Security-Policy": CSP, "Referrer-Policy": "no-referrer",
+            "X-Content-Type-Options": "nosniff", "Cache-Control": "private, no-store",
+        })
+        return response
+
+    application.add_middleware(BaseHTTPMiddleware, dispatch=protect)
+    return application
+
+
+def main():
+    load_settings()
+    owner = os.environ.get("UTILITIES_OWNER_LOGIN", "").strip()
+    remote = os.environ.get("UTILITIES_REMOTE_HOST", "").strip().lower()
+    if bool(owner) != bool(remote) or (remote and not remote.endswith(".ts.net")):
+        raise SystemExit("Set both UTILITIES_OWNER_LOGIN and UTILITIES_REMOTE_HOST for Tailscale access.")
+    bind = "0.0.0.0" if os.environ.get("UTILITIES_CONTAINER") == "1" else "127.0.0.1"
+    uvicorn.run(create_app(owner_login=owner, remote_host=remote), host=bind, port=8501,
+                proxy_headers=False, access_log=False)
+
+
+if __name__ == "__main__":
+    main()

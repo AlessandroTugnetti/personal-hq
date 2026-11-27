@@ -1,0 +1,36 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Utilities Dashboard</title>
+  <link rel="stylesheet" href="/static/dashboard.css">
+  <script src="/plotly.js" defer></script>
+  <script src="/static/dashboard.js" defer></script>
+</head>
+<body>
+  <header class="bar">
+    <div class="bar-inner">
+      <a class="brand" href="#energy"><span class="brand-mark" aria-hidden="true">▥</span>Utilities</a>
+      <nav aria-label="Dashboard">
+        <a href="#energy">Energy</a>
+        <a href="#bills">Bills</a>
+        <a href="#vehicle">Vehicle</a>
+        <a href="#starlink">Starlink</a>
+      </nav>
+    </div>
+  </header>
+  <main>
+    <div class="heading">
+      <div><h1 id="page-title">Energy</h1><p id="page-description"></p></div>
+      <button id="sync" type="button">Refresh readings</button>
+    </div>
+    <p id="notice" role="status" aria-live="polite"></p>
+    <div id="meter-status" class="tiles"></div>
+    <div id="controls"></div>
+    <div id="actions"></div>
+    <div id="output" aria-busy="false"></div>
+    <noscript>This dashboard requires JavaScript to display charts and submit forms.</noscript>
+  </main>
+</body>
+</html>

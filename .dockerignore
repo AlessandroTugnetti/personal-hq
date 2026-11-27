@@ -1,0 +1,17 @@
+**
+!Dockerfile
+!requirements.lock
+!app/
+!app/*.py
+!app/static/
+!app/static/*.html
+!app/static/*.css
+!app/static/*.js
+!config/
+!config/*.py
+!pipelines/
+!pipelines/*.py
+!utils/
+!utils/*.py
+pipelines/test_*.py
+pipelines/conftest.py

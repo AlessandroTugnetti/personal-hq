@@ -1,0 +1,22 @@
+title: Utilities Dashboard
+description: A self-hosted dashboard for Leneda, utility bills, and vehicle records.
+url: https://alessandrotugnetti.github.io
+baseurl: /utilities-dashboard
+lang: en
+theme: al_folio_core
+al_folio:
+  api_version: 1
+  style_engine: tailwind
+  tailwind:
+    version: 4.1.18
+    preflight: false
+    css_entry: assets/tailwind/app.css
+  distill:
+    engine: distillpub-template
+    source: al-org-dev/distill-template#al-folio
+plugins:
+  - al_folio_core
+exclude:
+  - Gemfile
+  - Gemfile.lock
+  - vendor

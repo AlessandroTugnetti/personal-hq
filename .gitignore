@@ -1,0 +1,71 @@
+# Secrets and local configuration
+.env
+.mypka/
+.codex/
+.env.*
+!.env.example
+*.pem
+*.key
+*.p12
+*.pfx
+credentials.*
+secrets.*
+
+# Private inputs and operational state
+data/
+logs/
+private/
+environments/
+test-fixtures-private/
+*.db
+*.sqlite
+*.sqlite3
+*.duckdb
+*.duckdb.wal
+*.parquet
+*.pdf
+
+# Python environments and caches
+.venv/
+.tools/
+venv/
+env/
+ENV/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.cache/
+.mypy_cache/
+.ruff_cache/
+.tox/
+.nox/
+
+# Coverage, packaging, and generated artifacts
+.coverage
+.coverage.*
+htmlcov/
+coverage.xml
+build/
+dist/
+site/
+artifacts/
+outputs/
+*.egg-info/
+*.log
+*.log.*
+*.pipe
+
+# Editor and operating-system files
+.DS_Store
+.idea/
+.vscode/
+*.swp
+*~
+
+# Jekyll output and local deployment overrides
+_site/
+.jekyll-cache/
+.bundle/
+vendor/
+compose.override.yaml
+:memory:.ses

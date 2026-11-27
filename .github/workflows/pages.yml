@@ -1,0 +1,51 @@
+name: Publish project site
+
+on:
+  push:
+    branches: [main]
+    paths: ["website/**", ".github/workflows/pages.yml"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: github-pages
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: website
+    steps:
+      - uses: actions/checkout@v6
+      - uses: ruby/setup-ruby@v1
+        with:
+          ruby-version: "3.3"
+          working-directory: website
+          bundler-cache: true
+      - run: bundle exec jekyll build --trace
+        env:
+          JEKYLL_ENV: production
+      - name: Verify the static artifact
+        run: |
+          test -f _site/index.html
+          test -f _site/dashboard.js
+          test -z "$(find _site -type f \( -name '*.csv' -o -name '*.py' -o -name '*.parquet' -o -name '*.sqlite*' -o -name '*.pdf' -o -name '.env*' \) -print)"
+      - uses: actions/upload-pages-artifact@v4
+        with:
+          path: website/_site
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.pages.outputs.page_url }}
+    steps:
+      - uses: actions/deploy-pages@v4
+        id: pages

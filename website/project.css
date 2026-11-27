@@ -1,0 +1,55 @@
+.project {
+  box-sizing: border-box;
+  margin: 0 auto;
+  max-width: 48rem;
+  padding: clamp(1.25rem, 5vw, 3rem);
+  font: 1rem/1.6 system-ui, sans-serif;
+  color: var(--global-text-color, #242424);
+}
+
+.project header {
+  padding-bottom: 1.5rem;
+  border-bottom: 1px solid var(--global-divider-color, #d7d7d7);
+}
+
+.project h1 {
+  margin: 0;
+  font-size: clamp(2rem, 6vw, 3rem);
+  line-height: 1.15;
+  letter-spacing: -.035em;
+}
+
+.project h2 {
+  margin: 1.75rem 0 .5rem;
+  font-size: 1.25rem;
+}
+
+.project p { margin: .5rem 0; }
+.project ul { padding-left: 1.25rem; }
+.project a { text-decoration: underline; }
+
+#dashboard-form {
+  display: flex;
+  flex-wrap: wrap;
+  gap: .5rem;
+  margin-top: 1rem;
+}
+
+#dashboard-form label,
+#dashboard-message { width: 100%; }
+
+#dashboard-form input,
+#dashboard-form button {
+  box-sizing: border-box;
+  min-height: 2.75rem;
+  border: 1px solid #777;
+  border-radius: .3rem;
+  padding: .45rem .65rem;
+  font: inherit;
+}
+
+#dashboard-form input { flex: 1 1 17rem; max-width: 100%; }
+#dashboard-form button { cursor: pointer; }
+#dashboard-form button[type="submit"] { background: #8a1262; color: white; border-color: #8a1262; }
+#dashboard-form [hidden] { display: none; }
+#dashboard-form :focus-visible { outline: 2px solid #0969da; outline-offset: 2px; }
