@@ -9,6 +9,7 @@
 *.p12
 *.pfx
 credentials.*
+.dashboard-owner
 secrets.*
 
 # Private inputs and operational state
@@ -67,5 +68,4 @@ _site/
 .jekyll-cache/
 .bundle/
 vendor/
-compose.override.yaml
 :memory:.ses

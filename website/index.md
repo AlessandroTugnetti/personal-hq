@@ -9,22 +9,13 @@ description: Monitor Leneda consumption, utility bills, and vehicle records from
 - **Electricity and gas** from Leneda, with period comparisons, heatmaps, and CSV exports.
 - **Utility bills** from supported electricity, gas, and energy-sharing PDFs.
 - **Vehicle records** including fuel, mileage, maintenance, and tyre details.
-- **Starlink** connection statistics from an optional local collector.
 
 [View the source and setup guide](https://github.com/AlessandroTugnetti/utilities-dashboard#readme)
 
 ## Open your dashboard
 
-Use the HTTPS address of your own authenticated deployment. This page remembers only the address in this browser.
+Install and authorize the app once using the setup guide. Your browser will remember its access on this computer.
 
-<form id="dashboard-form">
-  <label for="dashboard-url">Private dashboard URL</label>
-  <input id="dashboard-url" type="url" disabled placeholder="https://dashboard.example.com" required autocomplete="url">
-  <button type="submit" disabled>Open my dashboard</button>
-  <button id="forget-dashboard" type="button" hidden>Forget saved URL</button>
-  <p id="dashboard-message" role="status"></p>
-</form>
+<a class="dashboard-button" href="http://127.0.0.1:8501/" rel="noreferrer">Open my dashboard</a>
 
-<noscript>Open your private dashboard directly when JavaScript is disabled.</noscript>
-
-<script src="{{ '/dashboard.js' | relative_url }}" defer></script>
+The dashboard opens on the computer running it. The project site serves only this guide and link.

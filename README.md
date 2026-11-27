@@ -1,6 +1,6 @@
 # Utilities Dashboard
 
-A self-hosted browser app for Leneda electricity and gas, utility bills, vehicle records, and optional Starlink history. It includes usage comparisons, heatmaps, charts, and CSV exports. The [al-folio project site](https://alessandrotugnetti.github.io/utilities-dashboard/) carries the setup guide and remembers your private dashboard address in your browser. Each installation stores its credentials and records on its own host.
+A self-hosted browser app for Leneda electricity and gas, utility bills, and vehicle records. It includes usage comparisons, heatmaps, charts, and CSV exports. The [al-folio project site](https://alessandrotugnetti.github.io/utilities-dashboard/) carries the setup guide and opens the dashboard running on your computer. Each installation stores its credentials and records on its own host.
 
 ## Install
 
@@ -15,7 +15,7 @@ chmod 600 .env
 mkdir -p data logs
 ```
 
-**macOS with Python 3.14.** Install the dashboard as a login service once. Keep the checkout and its data in locations the background service can access. For example, use `~/utilities-dashboard` for the checkout and `~/Library/Application Support/Utilities Dashboard` for a separate data directory. macOS privacy controls can block a background service from reading Desktop or Documents. Open [the local dashboard](http://127.0.0.1:8501/) in your browser after installation. The service starts when you sign in and restarts after a crash.
+**macOS with Python 3.14.** Install the dashboard as a login service once. Keep the checkout and its data in locations the background service can access. For example, use `~/utilities-dashboard` for the checkout and `~/Library/Application Support/Utilities Dashboard` for a separate data directory. macOS privacy controls can block a background service from reading Desktop or Documents. Installation opens and authorizes the default browser. The service starts when you sign in and restarts after a crash.
 
 ```sh
 python3.14 -m venv .venv
@@ -23,9 +23,11 @@ python3.14 -m venv .venv
 .venv/bin/python scripts/dashboard_service.py install
 ```
 
-Run the last command again to restart after configuration changes. Use `uninstall` to remove the login service. To run a session manually with Python on another system, use `.venv/bin/python -m app.dashboard`.
+Open **Open my dashboard** on the [project site](https://alessandrotugnetti.github.io/utilities-dashboard/) or bookmark the [local dashboard](http://127.0.0.1:8501/). It works on the computer where the app runs. The public page has no connection to your private data.
 
-**Docker Compose.** Set `DASHBOARD_UID` and `DASHBOARD_GID` in `.env` to your host user and group IDs if they differ from 1000. Run `docker compose up -d --build` and open [the local dashboard](http://127.0.0.1:8501/). Compose publishes the app on loopback. Run `docker compose up -d` after configuration changes.
+Run the install command again to restart after configuration changes. Use `open` in place of `install` to authorize the current default browser again, or `uninstall` to remove the login service. On another operating system, start `.venv/bin/python -m app.dashboard` and run `.venv/bin/python -m app.owner_access` once to authorize the browser.
+
+Use a private browser profile in your operating system account. If you need to revoke all browser authorizations, stop the service, remove the private `.dashboard-owner` file inside the data directory, and reinstall the service to generate a new key. Treat this file like a credential when backing up.
 
 ## Add records
 
@@ -34,7 +36,6 @@ Run the last command again to restart after configuration changes. Use `uninstal
 | Leneda | In `.env`, set `LENEDA_API_KEY`, `LENEDA_ENERGY_ID`, and the metering point for electricity and/or gas. Set `LENEDA_COMPANY_ID` when needed. The example lists the default time zone, start date, and gas OBIS codes. Restart the dashboard and click **Refresh readings**. |
 | Invoices | Open **Bills** and select an electricity, energy-sharing, or gas PDF. The parsers cover specific text-based invoice layouts. A scanned invoice may need OCR and a different layout may need a new parser. |
 | Vehicle | Open **Vehicle** to log refueling and maintenance or update task completion. Import an existing profile, history, or plan using the CSV importer below. |
-| Starlink | On the monitored connection, install `requirements-starlink.lock` in a separate environment and run `scripts/starlink_monitor.py`. The bundled installer in `scripts/starlink_service.py` uses macOS launchd. The dashboard reads stored dish, router, and probe history and can record an interruption note. |
 
 ### Import existing records
 
@@ -48,18 +49,7 @@ For example, `DimVehicle.csv` accepts `VehicleKey,VIN,Make,Model,FirstRegistrati
 
 This importer replaces the vehicle ledger. Back it up first if it exists. Stop the dashboard while running an offline importer or migrating ledgers, and run one dashboard writer per data directory.
 
-To migrate a compatible installation, back up its private `data/`, preserve the relative paths in [the data-path map](config/paths.py), and copy the records privately. For a native install, you can alternatively set `UTILITIES_DATA_DIR` in the new configuration to the absolute path of your existing private data directory. To use a different data directory with Compose, change the host side of the data volume mount. Configure credentials privately and compare the record counts and totals before switching over.
-
-## Open it remotely with your account
-
-On the host, sign in to [Tailscale](https://tailscale.com/docs/install). Sign your other devices in to the same private network. The host must be online for those devices to reach the dashboard.
-
-1. Set `UTILITIES_REMOTE_HOST` in `.env` to the device's full `.ts.net` hostname. Set `UTILITIES_OWNER_LOGIN` to the exact login identity reported by Tailscale. Restart the dashboard. With these settings the dashboard requires the configured identity on each data, page, and asset request, including on the host.
-2. Run `tailscale serve --bg http://127.0.0.1:8501` on the host. Leave the dashboard port on loopback and use [Tailscale Serve](https://tailscale.com/docs/features/tailscale-serve) for private access. Keep Funnel disabled for this service.
-3. Visit the private HTTPS address from an approved device. Check that an outside device and any other accounts on your network cannot open the app or export records.
-4. Save the HTTPS address on the [project site](https://alessandrotugnetti.github.io/utilities-dashboard/). Open **Open my dashboard** on subsequent visits. Each browser remembers its own address.
-
-Keep `.env`, data, local logs, and exports private. The static publisher builds only `website/`.
+To migrate a compatible installation, back up its private `data/`, preserve the relative paths in [the data-path map](config/paths.py), and copy the records privately. You can alternatively set `UTILITIES_DATA_DIR` in the new configuration to the absolute path of your existing private data directory. Configure credentials privately and compare the record counts and totals before switching over.
 
 ## Development checks
 

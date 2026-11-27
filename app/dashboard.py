@@ -5,8 +5,8 @@ from datetime import date
 from functools import lru_cache
 import json
 from math import isfinite
-import os
 from pathlib import Path
+from secrets import compare_digest
 from threading import RLock
 
 import pandas as pd
@@ -24,16 +24,16 @@ from starlette.staticfiles import StaticFiles
 import uvicorn
 
 from app import callbacks, views
+from app.owner_access import HOST, ORIGIN, PORT, owner_key
 from config.settings import load_settings
 from utils.car_data import append_fueling_entry, append_maintenance_entry, set_todo_completion
 from utils.data_loader import load_energy_data
-from utils.starlink_store import add_event
 
 STATIC = Path(__file__).with_name("static")
 STATE_LOCK = RLock()
 MAX_PDF = 20 * 1024 * 1024
 VIEWS = {"status": lambda _: views.status(), "energy": views.energy, "bills": views.bills,
-         "vehicle": views.vehicle, "starlink": views.telemetry}
+         "vehicle": views.vehicle}
 CSP = ("default-src 'self'; script-src 'self' blob:; style-src 'self' 'unsafe-inline'; "
        "img-src 'self' data: blob:; worker-src 'self' blob:; object-src 'none'; "
        "base-uri 'none'; frame-ancestors 'none'; form-action 'self'")
@@ -199,12 +199,7 @@ async def write_view(request: Request):
         payload = json.loads(await bounded_body(request, 16_384))
         if not isinstance(payload, dict):
             raise ClientInput("Submit a form from the dashboard.")
-        if action == "freeze":
-            note = text_field(payload, "note")
-            path = load_settings().paths.data_dir / "starlink" / "monitor.sqlite3"
-            await run_in_threadpool(add_event, note, path=path)
-        else:
-            await run_in_threadpool(vehicle_write, action, payload)
+        await run_in_threadpool(vehicle_write, action, payload)
         return JSONResponse({"message": "Saved."})
     except ClientInput as exc:
         return JSONResponse({"error": str(exc)}, status_code=400)
@@ -212,21 +207,24 @@ async def write_view(request: Request):
         return JSONResponse({"error": "The record could not be processed. Check the input or the local log."}, status_code=422)
 
 
-def create_app(*, owner_login="", remote_host=""):
+def create_app(*, key: str):
     application = Starlette(routes=[
         Route("/", home), Route("/health", health), Route("/plotly.js", plotly_script),
         Route("/api/view/{name}", read_view), Route("/api/export/{kind}.csv", csv_download),
         Route("/api/write/{action}", write_view, methods=["POST"]),
     ])
     application.mount("/static", StaticFiles(directory=STATIC), name="static")
+    authorization = f"Bearer {key}".encode()
 
     async def protect(request, call_next):
-        host = (request.url.hostname or "").lower()
-        local = host in {"127.0.0.1", "localhost"}
-        if not (local or (remote_host and host == remote_host)):
-            response = PlainTextResponse("Dashboard host is not configured.", status_code=400)
-        elif owner_login and request.url.path != "/health" and request.headers.get("tailscale-user-login") != owner_login:
-            response = PlainTextResponse("This dashboard requires the configured owner account.", status_code=403)
+        if request.headers.get("host") != f"{HOST}:{PORT}":
+            response = PlainTextResponse("Open the dashboard at its local address.", status_code=400)
+        elif request.url.path.startswith("/api/") and request.headers.get("origin") not in {None, ORIGIN}:
+            response = JSONResponse({"error": "Open the dashboard on this computer to access records."}, status_code=403)
+        elif request.url.path.startswith("/api/") and not compare_digest(
+            request.headers.get("authorization", "").encode(), authorization
+        ):
+            response = JSONResponse({"error": "Authorize this browser to access your records."}, status_code=401)
         else:
             response = await call_next(request)
         response.headers.update({
@@ -240,13 +238,8 @@ def create_app(*, owner_login="", remote_host=""):
 
 
 def main():
-    load_settings()
-    owner = os.environ.get("UTILITIES_OWNER_LOGIN", "").strip()
-    remote = os.environ.get("UTILITIES_REMOTE_HOST", "").strip().lower()
-    if bool(owner) != bool(remote) or (remote and not remote.endswith(".ts.net")):
-        raise SystemExit("Set both UTILITIES_OWNER_LOGIN and UTILITIES_REMOTE_HOST for Tailscale access.")
-    bind = "0.0.0.0" if os.environ.get("UTILITIES_CONTAINER") == "1" else "127.0.0.1"
-    uvicorn.run(create_app(owner_login=owner, remote_host=remote), host=bind, port=8501,
+    key = owner_key(load_settings().paths.data_dir)
+    uvicorn.run(create_app(key=key), host=HOST, port=PORT,
                 proxy_headers=False, access_log=False)
 
 

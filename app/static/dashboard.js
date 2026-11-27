@@ -5,26 +5,22 @@ const sectionInfo = {
   energy: ["Energy", "Leneda electricity and gas readings"],
   bills: ["Bills", "Electricity, sharing, and gas invoices"],
   vehicle: ["Vehicle", "Mileage, fuel, maintenance, and due dates"],
-  starlink: ["Starlink", "Dish, probe, and device history"],
 };
 const defaults = {
   energy: {kind: "electricity", view: "overview"},
   bills: {kind: "electricity"},
   vehicle: {view: "overview"},
-  starlink: {view: "dish"},
 };
 let current;
 let sequence = 0;
+let ownerKey;
+const ownerStorage = "utilities.owner";
 
 function element(tag, label, className) {
   const node = document.createElement(tag);
   if (label !== undefined) node.textContent = label;
   if (className) node.className = className;
   return node;
-}
-
-function options(items) {
-  return Object.fromEntries(items.map((item) => [item, item]));
 }
 
 function field(name, label, choices, value = "", required = false) {
@@ -65,8 +61,14 @@ function note(message, error = false) {
   byId("notice").classList.toggle("error", error);
 }
 
+function authorizedRequest(endpoint, init = {}) {
+  const headers = new Headers(init.headers);
+  headers.set("authorization", `Bearer ${ownerKey}`);
+  return fetch(endpoint, {...init, headers});
+}
+
 async function api(endpoint, init = {}) {
-  const result = await fetch(endpoint, init);
+  const result = await authorizedRequest(endpoint, init);
   const body = result.headers.get("content-type")?.includes("application/json") ? await result.json() : {};
   if (!result.ok) throw new Error(body.error || "The dashboard could not complete this request.");
   return body;
@@ -137,20 +139,6 @@ function selectControls(params, payload) {
     addDateFields(form, params);
   } else if (current === "vehicle") {
     add("view", "View", {overview: "Overview", fueling: "Fueling", maintenance: "Maintenance", tasks: "Tasks"});
-  } else if (current === "starlink") {
-    add("view", "View", {dish: "Dish", probes: "Probes", comparison: "Period comparison", devices: "Devices"});
-    if (mode === "comparison") {
-      add("period", "Group by", options(["Day", "Hour", "Week", "Month", "Year"]));
-      add("metric", "Metric", options(["Mean latency", "Maximum latency", "Ping loss", "Worst ping loss",
-        "Download traffic", "Upload traffic", "Power", "Full-loss seconds"]));
-      addAnchors(form, params);
-      if (params.get("period") === "Hour") add("hour", "Hour", options(Array.from({length: 24}, (_, index) => String(index))));
-    } else {
-      addDateFields(form, params);
-      add("bucket", "Resolution", {60: "1 minute", 1: "1 second", 300: "5 minutes", 3600: "1 hour"});
-      form.elements.bucket.value = params.get("bucket") || "60";
-      if (Object.keys(payload.devices ?? {}).length) form.append(field("device", "Device", payload.devices, payload.device));
-    }
   }
   function nextValues(resetMetric = false) {
     const next = new URLSearchParams(new FormData(form));
@@ -202,10 +190,20 @@ function actionForm(title, fields, action) {
 function downloads(entries) {
   const list = element("div", undefined, "downloads");
   for (const [key, caption] of Object.entries(entries)) {
-    const link = element("a", caption, "download");
-    link.href = `/api/export/${key}.csv`;
-    link.download = "";
-    list.append(link);
+    const control = button(caption, async () => {
+      try {
+        const response = await authorizedRequest(`/api/export/${key}.csv`);
+        if (!response.ok) throw new Error("No records are available for this download.");
+        const link = element("a");
+        link.href = URL.createObjectURL(await response.blob());
+        link.download = response.headers.get("content-disposition")?.match(/filename="([^"]+)"/)?.[1] ?? `${key}.csv`;
+        link.click();
+        setTimeout(() => URL.revokeObjectURL(link.href), 1000);
+      } catch (error) {
+        note(error.message, true);
+      }
+    });
+    list.append(control);
   }
   return list;
 }
@@ -244,8 +242,6 @@ function actions(params) {
     }
     return entries;
   }
-  if (current === "starlink") return [actionForm("Mark a video freeze now", [field("note", "Note", "text")],
-    (data) => submitAction("freeze", JSON.stringify({note: data.get("note")})))];
   return [];
 }
 
@@ -365,5 +361,24 @@ byId("sync").onclick = async () => {
   }
 };
 
-window.addEventListener("hashchange", display);
-display();
+async function start() {
+  const pending = location.hash.match(/^#authorize=([A-Za-z0-9_-]{43})$/)?.[1];
+  if (location.hash.startsWith("#authorize=")) history.replaceState(null, "", "/");
+  try {
+    ownerKey = pending || localStorage.getItem(ownerStorage);
+    if (!ownerKey || !(await authorizedRequest("/api/view/status")).ok) {
+      byId("authorization-status").textContent = "This browser is locked. Open the dashboard from its installer to authorize this browser.";
+      return;
+    }
+    if (pending) localStorage.setItem(ownerStorage, pending);
+    byId("authorize").hidden = true;
+    byId("dashboard-bar").hidden = false;
+    byId("dashboard-content").hidden = false;
+    window.addEventListener("hashchange", display);
+    await display();
+  } catch {
+    byId("authorization-status").textContent = "The dashboard could not authorize this browser. Allow local website storage and open it from the installer again.";
+  }
+}
+
+start();

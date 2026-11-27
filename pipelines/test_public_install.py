@@ -1,15 +1,17 @@
 """Exercise the dashboard over ASGI without provider calls or real ledgers."""
 import asyncio
 import json
-import sqlite3
 
-from app import dashboard
+from app import dashboard, owner_access
 from config import paths, settings
 from pipelines.process_c3 import migrate_legacy_c3
 from utils.car_data import load_car_data
 
 
-def request(app, path, *, method="GET", query="", host="localhost:8501", headers=None, body=b""):
+EXAMPLE = "your-key-here"
+
+
+def request(app, path, *, method="GET", query="", host="127.0.0.1:8501", headers=None, body=b""):
     async def exchange():
         messages = []
         incoming = iter([{"type": "http.request", "body": body, "more_body": False}])
@@ -26,7 +28,7 @@ def request(app, path, *, method="GET", query="", host="localhost:8501", headers
             await disconnect.wait()
             return {"type": "http.disconnect"}
 
-        wire_headers = {"host": host, "content-length": str(len(body)), **(headers or {})}
+        wire_headers = {"host": host, "content-length": str(len(body)), "authorization": f"Bearer {EXAMPLE}", **(headers or {})}
         await app({"type": "http", "asgi": {"version": "3.0", "spec_version": "2.4"},
                    "http_version": "1.1", "method": method, "scheme": "http",
                    "path": path, "query_string": query.encode(),
@@ -38,7 +40,7 @@ def request(app, path, *, method="GET", query="", host="localhost:8501", headers
 
 
 def test_empty_dashboard_opens_all_modules():
-    app = dashboard.create_app()
+    app = dashboard.create_app(key=EXAMPLE)
     assert request(app, "/")[0] == 200
     assert request(app, "/static/dashboard.js")[0] == 200
     for view, options in (
@@ -48,7 +50,6 @@ def test_empty_dashboard_opens_all_modules():
         ("bills", "kind=electricity"),
         ("bills", "kind=gas"),
         *(("vehicle", f"view={view}") for view in ("overview", "fueling", "maintenance", "tasks")),
-        *(("starlink", f"view={view}") for view in ("dish", "probes", "comparison", "devices")),
     ):
         status, body = request(app, f"/api/view/{view}", query=options)
         assert status == 200, (view, options, body)
@@ -88,7 +89,7 @@ def test_populated_energy_and_bill_views():
         "invoice_no,period_start,period_end,invoice_kind,gaz_ttc,total_consumption_m3\n"
         "DEMO-02,2025-01-01,2025-01-31,annual_settlement,50,25\n", encoding="utf-8",
     )
-    app = dashboard.create_app()
+    app = dashboard.create_app(key=EXAMPLE)
     for kind in ("electricity", "gas"):
         for view in ("overview", "comparison", "intraday", "heatmaps"):
             status, body = request(app, "/api/view/energy", query=f"kind={kind}&view={view}")
@@ -97,27 +98,6 @@ def test_populated_energy_and_bill_views():
         status, body = request(app, "/api/view/bills", query=f"kind={kind}")
         assert status == 200, (kind, body)
         assert b"DEMO-" in body
-
-
-def test_populated_starlink_reads_and_writes_inside_data_directory():
-    storage = settings.load_settings().paths.data_dir / "starlink"
-    storage.mkdir()
-    with sqlite3.connect(storage / "dish.sqlite3") as conn:
-        conn.executescript("""
-            CREATE TABLE history (time INTEGER, id TEXT, counter INTEGER, pop_ping_latency_ms REAL,
-              pop_ping_drop_rate REAL, downlink_throughput_bps REAL, uplink_throughput_bps REAL, power_w REAL);
-            INSERT INTO history VALUES (1735689600, 'synthetic', 1, 20, 0, 1000000, 200000, 30);
-        """)
-    app = dashboard.create_app()
-    status, body = request(app, "/api/write/freeze", method="POST", headers={"x-utilities-action": "dashboard"},
-                           body=b'{"note":"Synthetic test interruption"}')
-    assert status == 200, body
-    assert (storage / "monitor.sqlite3").is_file()
-    status, body = request(app, "/api/view/starlink", query="view=dish&start=2025-01-01&end=2025-01-01")
-    assert status == 200, body
-    result = json.loads(body)
-    assert result["metrics"]["Latest sample in range"] == "2025-01-01 00:00 UTC"
-    assert len(result["figures"]) == 4 and result["figures"][0]["data"]
 
 
 def test_vehicle_import_post_and_export(tmp_path):
@@ -132,7 +112,7 @@ def test_vehicle_import_post_and_export(tmp_path):
         "1,20250101,27,1000,20,30,Example Station\n", encoding="utf-8",
     )
     migrate_legacy_c3(imports)
-    app = dashboard.create_app()
+    app = dashboard.create_app(key=EXAMPLE)
     headers = {"x-utilities-action": "dashboard"}
     _, body = request(app, "/api/view/vehicle")
     assert b"Example Hybrid" in body
@@ -152,14 +132,22 @@ def test_vehicle_import_post_and_export(tmp_path):
 
 
 def test_owner_and_write_guards():
-    app = dashboard.create_app(owner_login="owner@example.test", remote_host="dashboard.example.ts.net")
-    host = "dashboard.example.ts.net"
-    for path in ("/", "/api/view/vehicle", "/api/export/vehicle.csv", "/plotly.js", "/static/dashboard.js"):
-        assert request(app, path, host=host)[0] == 403
-        assert request(app, path, host=host, headers={"tailscale-user-login": "another@example.test"})[0] == 403
-    assert request(app, "/", host="wrong.example.ts.net")[0] == 400
-    assert request(app, "/", host=host, headers={"tailscale-user-login": "owner@example.test"})[0] == 200
-    headers = {"tailscale-user-login": "owner@example.test"}
-    assert request(app, "/api/write/fueling", method="POST", host=host, headers=headers)[0] == 403
-    headers["x-utilities-action"] = "dashboard"
-    assert request(app, "/api/write/electricity", method="POST", host=host, headers=headers, body=b"plain text")[0] == 400
+    app = dashboard.create_app(key=EXAMPLE)
+    for path in ("/api/view/status", "/api/view/vehicle", "/api/export/vehicle.csv"):
+        assert request(app, path, headers={"authorization": ""})[0] == 401
+        assert request(app, path, headers={"authorization": "Bearer different-key"})[0] == 401
+        assert request(app, path, headers={"origin": "https://public.example"})[0] == 403
+    assert request(app, "/", headers={"authorization": ""})[0] == 200
+    assert request(app, "/", host="public.example")[0] == 400
+    assert request(app, "/api/view/status", headers={"origin": owner_access.ORIGIN})[0] == 200
+    assert request(app, "/api/write/fueling", method="POST", headers={"authorization": ""})[0] == 401
+    assert request(app, "/api/write/fueling", method="POST")[0] == 403
+    assert request(app, "/api/write/electricity", method="POST",
+                   headers={"x-utilities-action": "dashboard"}, body=b"plain text")[0] == 400
+
+
+def test_owner_key_is_stable_and_private(tmp_path):
+    value = owner_access.owner_key(tmp_path)
+    assert len(value) == 43
+    assert owner_access.owner_key(tmp_path) == value
+    assert (tmp_path / ".dashboard-owner").stat().st_mode & 0o777 == 0o600

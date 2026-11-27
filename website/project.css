@@ -28,28 +28,18 @@
 .project ul { padding-left: 1.25rem; }
 .project a { text-decoration: underline; }
 
-#dashboard-form {
-  display: flex;
-  flex-wrap: wrap;
-  gap: .5rem;
-  margin-top: 1rem;
-}
-
-#dashboard-form label,
-#dashboard-message { width: 100%; }
-
-#dashboard-form input,
-#dashboard-form button {
-  box-sizing: border-box;
-  min-height: 2.75rem;
-  border: 1px solid #777;
+.project .dashboard-button {
+  display: inline-block;
+  margin: .5rem 0;
+  padding: .6rem .9rem;
   border-radius: .3rem;
-  padding: .45rem .65rem;
-  font: inherit;
+  background: #8a1262;
+  color: white;
+  font-weight: 600;
+  text-decoration: none;
 }
 
-#dashboard-form input { flex: 1 1 17rem; max-width: 100%; }
-#dashboard-form button { cursor: pointer; }
-#dashboard-form button[type="submit"] { background: #8a1262; color: white; border-color: #8a1262; }
-#dashboard-form [hidden] { display: none; }
-#dashboard-form :focus-visible { outline: 2px solid #0969da; outline-offset: 2px; }
+.project .dashboard-button:focus-visible {
+  outline: 2px solid #0969da;
+  outline-offset: 3px;
+}

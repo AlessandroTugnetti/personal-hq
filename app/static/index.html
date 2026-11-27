@@ -9,18 +9,22 @@
   <script src="/static/dashboard.js" defer></script>
 </head>
 <body>
-  <header class="bar">
+  <header id="dashboard-bar" class="bar" hidden>
     <div class="bar-inner">
       <a class="brand" href="#energy"><span class="brand-mark" aria-hidden="true">▥</span>Utilities</a>
       <nav aria-label="Dashboard">
         <a href="#energy">Energy</a>
         <a href="#bills">Bills</a>
         <a href="#vehicle">Vehicle</a>
-        <a href="#starlink">Starlink</a>
       </nav>
     </div>
   </header>
-  <main>
+  <main id="authorize">
+    <div class="heading"><h1>Utilities Dashboard</h1></div>
+    <p id="authorization-status" role="status">Checking browser authorization…</p>
+    <noscript>Enable JavaScript to authorize this browser and view your records.</noscript>
+  </main>
+  <main id="dashboard-content" hidden>
     <div class="heading">
       <div><h1 id="page-title">Energy</h1><p id="page-description"></p></div>
       <button id="sync" type="button">Refresh readings</button>

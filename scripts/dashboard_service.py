@@ -14,10 +14,14 @@ AGENT = Path.home() / "Library" / "LaunchAgents" / f"{LABEL}.plist"
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("action", choices=["install", "uninstall"])
+    parser.add_argument("action", choices=["install", "uninstall", "open"])
+    parser.add_argument("--no-open", action="store_true", help="Install without authorizing a browser.")
     args = parser.parse_args()
     if sys.platform != "darwin":
         parser.error("This installer requires macOS.")
+    if args.action == "open":
+        subprocess.run([sys.executable, "-B", "-m", "app.owner_access"], cwd=ROOT, check=True)
+        return
 
     domain = f"gui/{os.getuid()}"
     if AGENT.exists():
@@ -48,7 +52,9 @@ def main():
             "StandardErrorPath": str(logs / "dashboard-error.log"),
         }, target)
     subprocess.run(["launchctl", "bootstrap", domain, str(AGENT)], check=True)
-    print("Dashboard login service installed. Open http://127.0.0.1:8501/ or the configured Tailscale address.")
+    print("Dashboard login service installed.")
+    if not args.no_open:
+        subprocess.run([sys.executable, "-B", "-m", "app.owner_access"], cwd=ROOT, check=True)
 
 
 if __name__ == "__main__":

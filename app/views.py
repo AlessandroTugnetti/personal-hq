@@ -1,18 +1,14 @@
 """Private dashboard views built from the existing canonical datasets."""
 from __future__ import annotations
 
-from datetime import date, datetime, timedelta, timezone
+from datetime import date
 import json
-from math import ceil
 
 import pandas as pd
-import plotly.graph_objects as go
 
 from app import car_module as car, plots
 from app.energy_periods import _build_period_frame, _period_bounds, _prepare_intraday_profiles
-from app.starlink_periods import METRICS, PERIODS, axis_labels, period_bounds, period_label, profile
 from config.settings import load_settings
-from utils import starlink_clients as clients, starlink_store as star
 from utils.car_data import load_car_data, load_current_tyres
 from utils.contract_details import latest_contract_details
 from utils.data_loader import (
@@ -210,101 +206,3 @@ def vehicle(query):
         return {"figures": [car._todo_summary_figure(todo), car._planning_figure(data)],
                 "tasks": table("Vehicle tasks", todo)["rows"]}
     raise ValueError("Choose a supported vehicle view.")
-
-
-def telemetry_figure(rows, columns, title, unit, *, time_field="time", time_unit="s", bucket=60, events=()):
-    fig = go.Figure()
-    if rows:
-        frame = pd.DataFrame(rows)
-        timestamps = pd.to_datetime(frame[time_field], unit=time_unit, utc=True)
-        for field, label in columns:
-            values = pd.Series(pd.to_numeric(frame[field], errors="coerce").tolist(), index=timestamps)
-            gaps = values.index.to_series().diff() > pd.Timedelta(seconds=bucket * 2)
-            breaks = pd.Series(float("nan"), index=values.index[gaps] - pd.Timedelta(milliseconds=1))
-            values = pd.concat([values, breaks]).sort_index()
-            fig.add_scatter(x=values.index.tolist(), y=values.tolist(), name=label, mode="lines",
-                            connectgaps=False)
-        for event in events:
-            fig.add_vline(x=pd.Timestamp(event["time_ms"], unit="ms", tz="UTC").isoformat(),
-                          line_color="#b33045", line_dash="dot")
-    fig.update_layout(title=title, yaxis_title=unit, margin={"l": 52, "r": 24, "t": 60, "b": 45})
-    return fig
-
-
-def telemetry(query):
-    data_dir = load_settings().paths.data_dir / "starlink"
-    dish_db = data_dir / "dish.sqlite3"
-    monitor_db = data_dir / "monitor.sqlite3"
-    router_db = data_dir / "router.sqlite3"
-    end = datetime.now(timezone.utc)
-    start = end - timedelta(days=1)
-    if query.get("start"):
-        start = datetime.combine(date.fromisoformat(query["start"]), datetime.min.time(), timezone.utc)
-    if query.get("end"):
-        end = datetime.combine(date.fromisoformat(query["end"]) + timedelta(days=1), datetime.min.time(), timezone.utc)
-    if start >= end or end - start > timedelta(days=367):
-        raise ValueError("Choose a Starlink interval of up to one year.")
-    start, end = start.timestamp(), end.timestamp()
-    bucket = max(1, int(query.get("bucket") or 60), ceil((end - start) / 20_000))
-    mode = query.get("view", "dish")
-    figures, tables, metrics = [], [], {}
-    if mode == "comparison":
-        period = query.get("period", "Day")
-        metric = query.get("metric", "Mean latency")
-        if period not in PERIODS or metric not in METRICS:
-            raise ValueError("Choose a supported Starlink period and metric.")
-        field, unit = METRICS[metric]
-        fig = go.Figure()
-        for anchor in dates(query, "anchor") or [date.today()]:
-            first, last = period_bounds(period, anchor, hour=int(query.get("hour") or 0))
-            rows = star.history_series(first.timestamp(), last.timestamp(), 60 if period in {"Hour", "Day"} else 3600,
-                                       path=dish_db)
-            if rows:
-                fig.add_scatter(x=axis_labels(period, 3600), y=profile(rows, period, field).value.tolist(),
-                                name=period_label(period, first), mode="lines+markers")
-        fig.update_layout(title=f"{metric} by {period.lower()}", yaxis_title=unit)
-        figures.append(fig)
-    elif mode == "dish":
-        rows = star.history_series(start, end, bucket, path=dish_db)
-        annotations = star.events(int(start * 1000), int(end * 1000), path=monitor_db)
-        summary = star.history_summary(start, end, path=dish_db)
-        metrics = {key.replace("_", " ").title(): f"{value:,.2f}" for key, value in summary.items()
-                   if value is not None and key not in {"first_time", "last_time", "drop_fraction"}}
-        if summary.get("drop_fraction") is not None:
-            metrics["Ping loss"] = f"{summary['drop_fraction']:.2%}"
-        if last_sample := summary.get("last_time"):
-            metrics["Latest sample in range"] = datetime.fromtimestamp(last_sample, timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
-        for columns, title, unit in (
-            ([("latency_ms", "Mean"), ("max_latency_ms", "Maximum")], "Dish latency", "ms"),
-            ([("loss_pct", "Mean"), ("worst_loss_pct", "Worst")], "Dish ping loss", "%"),
-            ([("download_mbps", "Download"), ("upload_mbps", "Upload")], "Dish throughput", "Mbps"),
-            ([("power_w", "Power")], "Dish power", "W"),
-        ):
-            figures.append(telemetry_figure(rows, columns, title, unit, bucket=bucket, events=annotations))
-        tables = [table("Video freeze notes", pd.DataFrame(annotations)),
-                  table("Full-loss episodes", pd.DataFrame(star.loss_episodes(start, end, path=dish_db)))]
-    elif mode == "probes":
-        rows = star.probe_series(int(start * 1000), int(end * 1000), bucket * 1000, path=monitor_db)
-        for target in sorted({row["target"] for row in rows}):
-            selected = [row for row in rows if row["target"] == target]
-            for column, unit in (("latency_ms", "ms"), ("loss_pct", "%")):
-                figures.append(telemetry_figure(selected, [(column, column.replace("_", " "))], f"{target} {column.split('_')[0]}",
-                                                unit, time_field="time_ms", time_unit="ms", bucket=bucket))
-    elif mode == "devices":
-        devices = clients.inventory(int(start), int(end), path=router_db)
-        tables = [table("Observed devices", pd.DataFrame([{key: value for key, value in row.items() if key != "payload"} for row in devices]))]
-        names = {row["client_key"]: row["name"] or row["client_key"] for row in devices}
-        device = query.get("device") or next(iter(names), "")
-        if device in names:
-            rows = clients.series(device, int(start), int(end), max(5, bucket), path=router_db)
-            for columns, title, unit in (
-                ([("rx_mbps", "RX"), ("tx_mbps", "TX")], "Device traffic", "Mbps"),
-                ([("rssi", "Signal"), ("worst_rssi", "Worst signal")], "Wi-Fi signal", "dBm"),
-                ([("link_rx_mbps", "RX"), ("link_tx_mbps", "TX")], "Wi-Fi link rate", "Mbps"),
-            ):
-                figures.append(telemetry_figure(rows, columns, title, unit, bucket=max(5, bucket)))
-        return {"figures": figures, "tables": tables, "devices": names, "device": device}
-    else:
-        raise ValueError("Choose a supported Starlink view.")
-    return {"figures": figures, "tables": tables, "metrics": metrics,
-            "message": "" if any(figure.data for figure in figures) else "No telemetry in this interval."}

@@ -32,7 +32,7 @@ jobs:
       - name: Verify the static artifact
         run: |
           test -f _site/index.html
-          test -f _site/dashboard.js
+          grep -q 'http://127.0.0.1:8501/' _site/index.html
           test -z "$(find _site -type f \( -name '*.csv' -o -name '*.py' -o -name '*.parquet' -o -name '*.sqlite*' -o -name '*.pdf' -o -name '.env*' \) -print)"
       - uses: actions/upload-pages-artifact@v4
         with:
