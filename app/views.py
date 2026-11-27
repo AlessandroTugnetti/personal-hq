@@ -34,8 +34,13 @@ def dates(query, key):
 
 
 def date_window(query, values):
-    start = pd.Timestamp(date.fromisoformat(query["start"])) if query.get("start") else values.min().normalize()
-    end = pd.Timestamp(date.fromisoformat(query["end"])) if query.get("end") else values.max().normalize()
+    start = pd.Timestamp(date.fromisoformat(query["start"])) if query.get("start") else None
+    end = pd.Timestamp(date.fromisoformat(query["end"])) if query.get("end") else None
+    if start is None:
+        first = values.min().normalize()
+        start = min(first, end) if end is not None else first
+    if end is None:
+        end = max(values.max().normalize(), start)
     if end < start:
         raise ValueError("The end date must follow the start date.")
     return start, end + pd.Timedelta(days=1) - pd.Timedelta(microseconds=1)
@@ -71,9 +76,14 @@ def energy(query):
     plot = "Thin bar plot" if query.get("style") == "bar" else "Line plot"
     start, end = date_window(query, frame.timestamp)
     if mode == "overview":
-        result["figures"] = [plots.build_overview_figure(frame, kind, metric_column=metric),
-                             plots.build_monthly_bill_vs_consumption(frame, kind),
-                             plots.build_time_series_figure(frame, kind, start, end, plot_type=plot, metric_column=metric)]
+        window = (start, end) if query.get("start") or query.get("end") else None
+        result["figures"] = [
+            plots.build_time_series_figure(frame, kind, start, end, plot_type=plot, metric_column=metric),
+            plots.build_overview_figure(frame, kind, metric_column=metric, window=window),
+            plots.build_monthly_bill_vs_consumption(frame, kind, window=window),
+        ]
+        if not any(figure.data for figure in result["figures"]):
+            result["message"] = "No readings or bills in this date range."
     elif mode == "comparison":
         period = query.get("period", "month")
         if period not in {"day", "week", "month", "year"}:

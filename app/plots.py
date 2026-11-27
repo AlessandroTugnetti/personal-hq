@@ -521,10 +521,13 @@ def _slice_window(prepared: PreparedEnergyData, start: pd.Timestamp, end: pd.Tim
     return frame.loc[mask].sort_values("timestamp")
 
 
-def build_overview_figure(dataframe: pd.DataFrame, energy_type: str, *, metric_column: str | None = None) -> go.Figure:
+def build_overview_figure(
+    dataframe: pd.DataFrame, energy_type: str, *, metric_column: str | None = None,
+    window: tuple[pd.Timestamp, pd.Timestamp] | None = None,
+) -> go.Figure:
     prepared = _prepared(energy_type)
     value_column, axis_title = _series_config(prepared, energy_type, metric_column)
-    cache_key = ("overview", energy_type, prepared.signature, value_column)
+    cache_key = ("overview", energy_type, prepared.signature, value_column, window)
 
     def _builder():
         started = perf_counter()
@@ -533,11 +536,20 @@ def build_overview_figure(dataframe: pd.DataFrame, energy_type: str, *, metric_c
         fig = go.Figure()
         if frame.empty:
             return apply_dashboard_layout(fig, f"{energy_type.title()} Overview")
-        smoothed = pd.to_numeric(frame[value_column], errors="coerce").rolling(window=24 * 30, min_periods=1).mean()
+        readings = pd.Series(
+            pd.to_numeric(frame[value_column], errors="coerce").to_numpy(),
+            index=pd.to_datetime(frame["timestamp"]),
+        )
+        smoothed = readings.rolling(window="30D", min_periods=1).mean()
+        if window:
+            smoothed = smoothed.loc[(smoothed.index >= window[0]) & (smoothed.index <= window[1])]
+        if smoothed.empty:
+            return apply_dashboard_layout(fig, f"{energy_type.title()} Overview")
+        timestamps, values = _downsample_xy(smoothed.index, smoothed.to_numpy())
         fig.add_trace(
-            go.Scattergl(
-                x=frame["timestamp"],
-                y=smoothed,
+            go.Scatter(
+                x=timestamps,
+                y=values,
                 mode="lines",
                 line={"shape": "linear", "color": PALETTE[0], "width": 3},
                 fill="tozeroy",
@@ -995,7 +1007,10 @@ def build_electricity_exceedance_heatmap(dataframe: pd.DataFrame, *, resolution:
     return _figure_from_cache(cache_key, _fig_builder)
 
 
-def build_monthly_bill_vs_consumption(dataframe: pd.DataFrame, energy_type: str) -> go.Figure:
+def build_monthly_bill_vs_consumption(
+    dataframe: pd.DataFrame, energy_type: str, *,
+    window: tuple[pd.Timestamp, pd.Timestamp] | None = None,
+) -> go.Figure:
     if energy_type == "electricity":
         grouped = _combined_electricity_monthly_frame(load_electricity_bills_data(), load_electricity_sharing_bills_data()).rename(
             columns={
@@ -1021,13 +1036,16 @@ def build_monthly_bill_vs_consumption(dataframe: pd.DataFrame, energy_type: str)
         grouped = get_cached_aggregation(energy_type, ("monthly_bill_vs_consumption",), _builder)
     _perf_logger().info("monthly bill plotting columns | energy=%s | columns=%s", energy_type, list(grouped.columns))
     grouped = ensure_unique_columns(grouped, f"{energy_type}_monthly_bill_vs_consumption")
+    if window and not grouped.empty:
+        months = pd.to_datetime(grouped["month"]).dt.to_period("M")
+        grouped = grouped.loc[months.between(window[0].to_period("M"), window[1].to_period("M"))]
     prepared = _prepared(energy_type)
     bill_signature = (
         (_bills_signature(load_electricity_bills_data()), _bills_signature(load_electricity_sharing_bills_data()))
         if energy_type == "electricity"
         else _bills_signature(load_gas_bills_data()) if energy_type == "gas" else ("gas",)
     )
-    cache_key = ("monthly_bill_vs_consumption_fig", energy_type, prepared.signature, bill_signature)
+    cache_key = ("monthly_bill_vs_consumption_fig", energy_type, prepared.signature, bill_signature, window)
 
     def _fig_builder():
         started = perf_counter()
@@ -1068,10 +1086,23 @@ def build_monthly_bill_vs_consumption(dataframe: pd.DataFrame, energy_type: str)
                     yaxis="y2",
                 )
             )
-        quantity_label = "Monthly consumption (m3)" if energy_type == "gas" else "Monthly consumption (kWh)"
         quantity_axis = "m3" if energy_type == "gas" else "kWh"
-        fig.update_layout(yaxis={"title": "EUR"}, yaxis2={"title": quantity_axis, "overlaying": "y", "side": "right"})
-        fig = apply_dual_axis_alignment(fig)
+        dates = pd.DatetimeIndex(pd.to_datetime(grouped["month"])).sort_values()
+        month_labels = dates[~dates.to_period("M").duplicated()]
+        tick_indices = np.linspace(0, len(month_labels) - 1, min(5, len(month_labels)), dtype=int)
+        fig.update_layout(
+            xaxis={
+                "type": "date", "tickmode": "array", "tickvals": month_labels[tick_indices].tolist(),
+                "tickformat": "%b %Y", "hoverformat": "%B %Y",
+            },
+            yaxis={"title": "EUR", "rangemode": "tozero"},
+            yaxis2={"title": quantity_axis, "rangemode": "tozero", "overlaying": "y", "side": "right", "tickmode": "sync"},
+        )
+        if len(dates.unique()) == 1:
+            month = dates[0]
+            padding = pd.Timedelta(days=18)
+            fig.update_xaxes(range=[month - padding, month + padding])
+            fig.update_traces(width=padding.total_seconds() * 1000, selector={"type": "bar"})
         fig = apply_dashboard_layout(fig, f"{energy_type.title()} Monthly Bill vs Consumption")
         _log_figure_timing(f"{energy_type}_monthly_bill_consumption", started)
         return fig

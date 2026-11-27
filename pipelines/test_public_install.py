@@ -100,6 +100,33 @@ def test_populated_energy_and_bill_views():
         assert b"DEMO-" in body
 
 
+def test_energy_overview_updates_every_chart_for_the_selected_range():
+    data = settings.load_settings().paths
+    data.electricity_master.write_text(
+        "timestamp,consumption_kwh,power_kw,source\n"
+        "2025-01-01T12:00:00+01:00,2,8,leneda_electricity\n"
+        "2025-02-20T12:00:00+01:00,0.5,2,leneda_electricity\n"
+        "2025-03-01T12:00:00+01:00,1,4,leneda_electricity\n", encoding="utf-8",
+    )
+    data.electricity_bills_master.write_text(
+        "invoice_no,period_start,period_end,total_bill_eur,consumption_kwh\n"
+        "DEMO-01,2025-01-01,2025-01-31,25,100\n"
+        "DEMO-02,2025-03-01,2025-03-31,35,120\n", encoding="utf-8",
+    )
+    app = dashboard.create_app(key=EXAMPLE)
+    status, body = request(app, "/api/view/energy", query="start=2025-03-01&end=2025-03-01")
+    assert status == 200, body
+    readings, trend, bills = json.loads(body)["figures"]
+    assert {str(value)[:10] for trace in readings["data"] for value in trace["x"]} == {"2025-03-01"}
+    assert [value[:10] for value in trend["data"][0]["x"]] == ["2025-03-01"]
+    assert trend["data"][0]["y"] == [3]
+    assert {value[:7] for trace in bills["data"] for value in trace["x"]} == {"2025-03"}
+
+    status, body = request(app, "/api/view/energy", query="end=2024-12-31")
+    assert status == 200, body
+    assert json.loads(body)["message"] == "No readings or bills in this date range."
+
+
 def test_vehicle_import_post_and_export(tmp_path):
     imports = tmp_path / "imports"
     imports.mkdir()
