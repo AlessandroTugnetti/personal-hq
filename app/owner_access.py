@@ -4,7 +4,7 @@ from secrets import token_urlsafe
 from tempfile import NamedTemporaryFile
 from time import monotonic, sleep
 from urllib.error import URLError
-from urllib.request import urlopen
+from urllib.request import ProxyHandler, build_opener
 import os
 import webbrowser
 
@@ -37,10 +37,11 @@ def owner_key(data_dir: Path) -> str:
 
 
 def main():
+    opener = build_opener(ProxyHandler({}))
     deadline = monotonic() + 20
     while True:
         try:
-            with urlopen(f"{ORIGIN}/health", timeout=1) as response:
+            with opener.open(f"{ORIGIN}/health", timeout=1) as response:
                 if response.read(16) == b"ok":
                     break
         except (URLError, TimeoutError):
@@ -49,7 +50,8 @@ def main():
             raise SystemExit("The local dashboard has not started. Check its error log.")
         sleep(0.25)
     key = owner_key(load_settings().paths.data_dir)
-    if not webbrowser.open(f"{ORIGIN}/#authorize={key}"):
+    # A query distinguishes setup from an already-open dashboard tab.
+    if not webbrowser.open(f"{ORIGIN}/?setup#authorize={key}"):
         raise SystemExit("The browser did not open. Start this command from your desktop session.")
 
 

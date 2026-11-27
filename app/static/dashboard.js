@@ -328,7 +328,9 @@ async function display() {
       if (!fig.data.length) continue;
       const chart = element("div", undefined, "chart");
       output.append(chart);
-      await window.Plotly.newPlot(chart, fig.data, fig.layout, {responsive: true, displaylogo: false});
+      await window.Plotly.newPlot(chart, fig.data, fig.layout, {
+        responsive: true, displaylogo: false, showSendToCloud: false,
+      });
       if (requestId !== sequence) return;
     }
     for (const table of data.tables ?? []) showTable(table, output);
