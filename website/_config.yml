@@ -1,7 +1,7 @@
-title: Utilities Dashboard
+title: Personal HQ
 description: A self-hosted dashboard for Leneda, utility bills, and vehicle records.
 url: https://alessandrotugnetti.github.io
-baseurl: /utilities-dashboard
+baseurl: /personal-hq
 lang: en
 theme: al_folio_core
 al_folio:

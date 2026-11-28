@@ -1,6 +1,6 @@
-# Utilities Dashboard
+# Personal HQ
 
-A self-hosted browser app for Leneda electricity and gas, utility bills, and vehicle records. It includes usage comparisons, heatmaps, charts, and CSV exports. The [al-folio project site](https://alessandrotugnetti.github.io/utilities-dashboard/) carries the setup guide and opens the dashboard running on your computer. Each installation stores its credentials and records on its own host.
+A self-hosted browser app for Leneda electricity and gas, utility bills, and vehicle records. It includes year-over-year consumption cards, invoice imports, and CSV exports. The [al-folio project site](https://alessandrotugnetti.github.io/personal-hq/) carries the setup guide and opens the dashboard running on your computer. Each installation stores its credentials and records on its own host.
 
 ## Install
 
@@ -8,14 +8,14 @@ Clone this repository on the host that will store the records. Create a local co
 
 ```sh
 cd ~
-git clone https://github.com/AlessandroTugnetti/utilities-dashboard.git
-cd utilities-dashboard
+git clone https://github.com/AlessandroTugnetti/personal-hq.git
+cd personal-hq
 cp .env.example .env
 chmod 600 .env
 mkdir -p data logs
 ```
 
-**macOS with Python 3.14.** Install the dashboard as a login service once. Keep the checkout and its data in locations the background service can access. For example, use `~/utilities-dashboard` for the checkout and `~/Library/Application Support/Utilities Dashboard` for a separate data directory. macOS privacy controls can block a background service from reading Desktop or Documents. Installation opens and authorizes the default browser. The service starts when you sign in and restarts after a crash.
+**macOS with Python 3.14.** Install the dashboard as a login service once. Keep the checkout and its data in locations the background service can access. For example, use `~/personal-hq` for the checkout and `~/Library/Application Support/Personal HQ` for a separate data directory. macOS privacy controls can block a background service from reading Desktop or Documents. Installation opens and authorizes the default browser. The service starts when you sign in and restarts after a crash.
 
 ```sh
 python3.14 -m venv .venv
@@ -23,11 +23,15 @@ python3.14 -m venv .venv
 .venv/bin/python scripts/dashboard_service.py install
 ```
 
-Open **Open my dashboard** on the [project site](https://alessandrotugnetti.github.io/utilities-dashboard/) or bookmark the [local dashboard](http://127.0.0.1:8501/). It works on the computer where the app runs. The public page has no connection to your private data.
+Open **Open my dashboard** on the [project site](https://alessandrotugnetti.github.io/personal-hq/) or bookmark the [local dashboard](http://127.0.0.1:8501/). It works on the computer where the app runs. The public page has no connection to your private data.
 
-On Energy, use the presets or **Custom dates** in the chart header. Changing the range updates the reading cards and charts together. Presets end on the latest available reading for the selected meter. The monthly comparison shows full invoices for the billing months in the selected range. Open **Chart options** to change the metric, chart type, or view.
+Under **Utilities**, choose Electricity or Gas, then switch between **Consumption** and **Bills**. Click **Day**, **Month**, or **Year** to open the corresponding chart. The charts group consumption by hour, day, or month respectively. A red up arrow means higher consumption and a green down arrow means lower consumption.
 
-The local dashboard uses styles from [Gentelella v4.2.2](https://github.com/ColorlibHQ/gentelella/tree/v4.2.2) and renders its charts with Plotly. Both are served by the dashboard from local assets. Gentelella's MIT license is included with its styles.
+Totals are based on recorded intervals through the latest meter reading, shown in the configured time zone (Europe/Luxembourg by default). Comparisons use the same calendar cutoff last year. February 29 has no prior-year daily match when the prior year was a common year. A missing or zero baseline has no percentage. The cards flag differences in reading coverage. Gas uses kWh where available at the latest reading, otherwise it uses measured volume in a single unit for both years.
+
+The dashboard uses styles from [Gentelella v4.2.2](https://github.com/ColorlibHQ/gentelella/tree/v4.2.2) and interactive [Apache ECharts](https://echarts.apache.org/) charts. The browser loads the chart bundle from the local app when needed. To rebuild the bundled chart assets, run `npm --prefix assets/echarts ci` and `npm --prefix assets/echarts run build`.
+
+Existing installations can update in place using their original checkout and data folders. Keep using the same browser address to retain existing authorization.
 
 Run the install command again to restart after configuration changes. Use `open` in place of `install` to authorize the current default browser again, or `uninstall` to remove the login service. On another operating system, start `.venv/bin/python -m app.dashboard` and run `.venv/bin/python -m app.owner_access` once to authorize the browser.
 

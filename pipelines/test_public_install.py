@@ -43,6 +43,8 @@ def test_empty_dashboard_opens_all_modules():
     app = dashboard.create_app(key=EXAMPLE)
     assert request(app, "/")[0] == 200
     assert request(app, "/static/dashboard.js")[0] == 200
+    assert request(app, "/static/vendor/echarts/echarts.js")[0] == 200
+    assert request(app, "/plotly.js")[0] == 404
     assert request(app, "/static/vendor/gentelella/gentelella.css")[0] == 200
     assert request(app, "/static/vendor/gentelella/LICENSE.txt")[0] == 200
     for view, options in (
@@ -93,44 +95,41 @@ def test_populated_energy_and_bill_views():
     )
     app = dashboard.create_app(key=EXAMPLE)
     for kind in ("electricity", "gas"):
-        for view in ("overview", "comparison", "intraday", "heatmaps"):
-            status, body = request(app, "/api/view/energy", query=f"kind={kind}&view={view}")
-            assert status == 200, (kind, view, body)
-            assert any(figure["data"] for figure in json.loads(body)["figures"]), (kind, view)
+        status, body = request(app, "/api/view/energy", query=f"kind={kind}")
+        assert status == 200, (kind, body)
+        assert [card["period"] for card in json.loads(body)["periods"]] == ["day", "month", "year"]
         status, body = request(app, "/api/view/bills", query=f"kind={kind}")
         assert status == 200, (kind, body)
+        assert any(figure["series"] for figure in json.loads(body)["figures"])
         assert b"DEMO-" in body
 
 
-def test_energy_overview_updates_every_chart_for_the_selected_range():
-    data = settings.load_settings().paths
-    data.electricity_master.write_text(
+def test_consumption_cards_use_the_same_calendar_cutoff():
+    meter = settings.load_settings().paths.electricity_master
+    meter.write_text(
         "timestamp,consumption_kwh,power_kw,source\n"
-        "2025-01-01T12:00:00+01:00,2,8,leneda_electricity\n"
-        "2025-02-20T12:00:00+01:00,0.5,2,leneda_electricity\n"
-        "2025-03-01T12:00:00+01:00,1,4,leneda_electricity\n", encoding="utf-8",
-    )
-    data.electricity_bills_master.write_text(
-        "invoice_no,period_start,period_end,total_bill_eur,consumption_kwh\n"
-        "DEMO-01,2025-01-01,2025-01-31,25,100\n"
-        "DEMO-02,2025-03-01,2025-03-31,35,120\n", encoding="utf-8",
+        "2025-01-01T12:00:00+01:00,10,40,leneda_electricity\n"
+        "2025-03-01T12:00:00+01:00,10,40,leneda_electricity\n"
+        "2025-03-03T12:00:00+01:00,4,16,leneda_electricity\n"
+        "2025-03-03T13:00:00+01:00,100,400,leneda_electricity\n"
+        "2025-03-04T12:00:00+01:00,100,400,leneda_electricity\n"
+        "2026-01-01T12:00:00+01:00,2,8,leneda_electricity\n"
+        "2026-03-01T12:00:00+01:00,12,48,leneda_electricity\n"
+        "2026-03-03T12:00:00+01:00,6,24,leneda_electricity\n"
+        "2026-03-05T12:00:00+01:00,100,400,invoice\n", encoding="utf-8",
     )
     app = dashboard.create_app(key=EXAMPLE)
-    status, body = request(app, "/api/view/energy", query="start=2025-03-01&end=2025-03-01")
+    status, body = request(app, "/api/view/energy")
     assert status == 200, body
     payload = json.loads(body)
-    assert payload["reading_summary"] == {"count": 1, "average": 4.0, "peak": 4.0, "unit": "kW"}
-    readings, trend, bills = payload["figures"]
-    assert {str(value)[:10] for trace in readings["data"] for value in trace["x"]} == {"2025-03-01"}
-    assert [value[:10] for value in trend["data"][0]["x"]] == ["2025-03-01"]
-    assert trend["data"][0]["y"] == [3]
-    assert {value[:7] for trace in bills["data"] for value in trace["x"]} == {"2025-03"}
-
-    status, body = request(app, "/api/view/energy", query="end=2024-12-31")
-    assert status == 200, body
-    payload = json.loads(body)
-    assert payload["message"] == "No readings or bills in this date range."
-    assert "reading_summary" not in payload
+    assert payload["unit"] == "kWh"
+    assert payload["through"] == "2026-03-03T12:00:00"
+    day, month, year = payload["periods"]
+    assert [(card["total"], card["previous"]) for card in (day, month, year)] == [(6, 4), (18, 14), (20, 24)]
+    assert day["change"] == 50 and year["change"] < 0
+    current, prior = day["chart"]["series"]
+    assert (current["points"][12], prior["points"][12]) == (6, 4)
+    assert prior["points"][13] is None
 
 
 def test_vehicle_import_post_and_export(tmp_path):
@@ -152,7 +151,7 @@ def test_vehicle_import_post_and_export(tmp_path):
     status, body = request(app, "/api/view/vehicle", query="view=fueling")
     assert status == 200, body
     fueling = json.loads(body)
-    assert len(fueling["figures"][0]["data"]) == 2
+    assert len(fueling["figures"][0]["series"]) == 2
     entry = fueling["tables"][0]["rows"][0]
     assert entry["PricePerLiter"] is None and entry["Notes"] is None
     status, body = request(app, "/api/write/fueling", method="POST", headers=headers,
@@ -172,7 +171,7 @@ def test_vehicle_import_post_and_export(tmp_path):
 
 def test_owner_and_write_guards():
     app = dashboard.create_app(key=EXAMPLE)
-    for path in ("/api/view/status", "/api/view/vehicle", "/api/export/vehicle.csv"):
+    for path in ("/api/view/status", "/api/view/energy", "/api/view/bills", "/api/view/vehicle", "/api/export/vehicle.csv"):
         assert request(app, path, headers={"authorization": ""})[0] == 401
         assert request(app, path, headers={"authorization": "Bearer different-key"})[0] == 401
         assert request(app, path, headers={"origin": "https://public.example"})[0] == 403

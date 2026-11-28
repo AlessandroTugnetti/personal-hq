@@ -6,15 +6,14 @@ import json
 
 import pandas as pd
 
-from app import car_module as car, plots
-from app.energy_periods import _build_period_frame, _period_bounds, _prepare_intraday_profiles
+from app import car_module as car, consumption, plots
 from config.settings import load_settings
 from utils.car_data import load_car_data, load_current_tyres
 from utils.contract_details import latest_contract_details
 from utils.data_loader import (
-    available_metric_specs, default_metric_column, load_electricity_bills_data,
+    load_electricity_bills_data,
     load_electricity_sharing_bills_data, load_energy_data, load_gas_advance_history,
-    load_gas_bills_data, metric_unit,
+    load_gas_bills_data,
 )
 
 
@@ -27,10 +26,6 @@ def energy_kind(value):
     if value not in {"electricity", "gas"}:
         raise ValueError("Choose electricity or gas.")
     return value
-
-
-def dates(query, key):
-    return [date.fromisoformat(value) for value in query.getlist(key) if value][:6]
 
 
 def date_window(query, values):
@@ -62,73 +57,7 @@ def status():
 
 def energy(query):
     kind = energy_kind(query.get("kind", "electricity"))
-    frame = load_energy_data(kind)
-    metrics = {spec.column: spec.label for spec in available_metric_specs(frame, kind)}
-    metric = query.get("metric") or default_metric_column(frame, kind)
-    if metrics and metric not in metrics:
-        raise ValueError("Choose a metric available for this meter.")
-    result = {"figures": [], "metrics": metrics, "metric": metric}
-    if frame.empty:
-        return {**result, "message": "No meter readings. Configure Leneda or add existing meter data, then refresh."}
-
-    mode = query.get("view", "overview")
-    resolution = "hour" if query.get("resolution") == "hour" else "15min"
-    plot = "Thin bar plot" if query.get("style") == "bar" else "Line plot"
-    start, end = date_window(query, frame.timestamp)
-    if mode == "overview":
-        readings = plots._slice_window(plots._prepared(kind), start, end)
-        values = pd.to_numeric(readings.get(metric, pd.Series(dtype=float)), errors="coerce")
-        values = values.replace([float("inf"), float("-inf")], float("nan")).dropna()
-        if not values.empty:
-            result["reading_summary"] = {
-                "count": len(values), "average": float(values.mean()),
-                "peak": float(values.max()), "unit": metric_unit(metric),
-            }
-        window = (start, end) if query.get("start") or query.get("end") else None
-        result["figures"] = [
-            plots.build_time_series_figure(frame, kind, start, end, plot_type=plot, metric_column=metric),
-            plots.build_overview_figure(frame, kind, metric_column=metric, window=window),
-            plots.build_monthly_bill_vs_consumption(frame, kind, window=window),
-        ]
-        if not any(figure.data for figure in result["figures"]):
-            result["message"] = "No readings or bills in this date range."
-    elif mode == "comparison":
-        period = query.get("period", "month")
-        if period not in {"day", "week", "month", "year"}:
-            raise ValueError("Choose day, week, month, or year.")
-        anchors = dates(query, "anchor") or [frame.timestamp.max().date()]
-        bounds = [(anchor, *_period_bounds(anchor, period)) for anchor in dict.fromkeys(anchors)]
-        periods = [(f"{period.title()} of {anchor}", _build_period_frame(frame, first, last, period, kind, resolution, metric))
-                   for anchor, first, last in bounds]
-        result["figures"] = [plots.build_period_comparison_figure(periods, kind, plot_type=plot,
-                                                                 intraday_resolution=resolution, metric_column=metric)]
-    elif mode == "intraday":
-        anchors = dates(query, "anchor") or [frame.timestamp.max().date()]
-        summary = {"mean": "Average selected days", "median": "Median profile", "sum": "Cumulative profile"}.get(
-            query.get("summary"), "Overlay selected days")
-        profiles = _prepare_intraday_profiles(frame, energy_type=kind, selected_days=anchors,
-                                              resolution=resolution, summary_mode=summary, metric_column=metric)
-        result["figures"] = [plots.build_intraday_breakdown_figure(
-            profiles, energy_type=kind, resolution=resolution, title=f"{kind.title()} day profile",
-            plot_type=plot, metric_column=metric)]
-    elif mode == "heatmaps":
-        aggregation = query.get("aggregate", "mean")
-        if aggregation not in {"mean", "median", "sum", "max", "min"}:
-            raise ValueError("Choose a supported aggregation.")
-        selected = frame.loc[frame.timestamp.between(start, end)]
-        result["figures"] = [
-            plots.build_intraday_weekday_heatmap(selected, energy_type=kind, resolution=resolution, aggregation=aggregation, measure=metric),
-            plots.build_day_month_heatmap(selected, energy_type=kind, aggregation=aggregation, measure=metric),
-            plots.build_month_year_heatmap(selected, energy_type=kind, aggregation=aggregation, measure=metric),
-        ]
-        if kind == "electricity":
-            exceedance = query.get("exceedance", "count")
-            if exceedance not in {"count", "average_magnitude", "share"}:
-                raise ValueError("Choose a supported exceedance measure.")
-            result["figures"].append(plots.build_electricity_exceedance_heatmap(selected, resolution=resolution, metric=exceedance))
-    else:
-        raise ValueError("Choose a supported energy view.")
-    return result
+    return {**consumption.summarize(load_energy_data(kind), kind), "timezone": load_settings().timezone}
 
 
 def contract_table(frame, kind):
@@ -173,7 +102,7 @@ def bills(query):
             result["figures"] += [builder(supplier) for builder in (
                 plots.build_bills_decomposition_figure, plots.build_exceedance_unit_price_plot,
                 plots.build_bills_share_figure, plots.build_bills_energy_network_tax_share_figure,
-                plots.build_bills_missingness_figure, plots.build_bills_field_availability_figure)]
+                plots.build_bills_missingness_figure)]
         if not sharing.empty:
             result["figures"] += [builder(sharing) for builder in (
                 plots.build_sharing_bill_decomposition, plots.build_sharing_unit_price_plot, plots.build_sharing_savings_plot)]
@@ -194,7 +123,7 @@ def bills(query):
                     result["figures"].append(plots.build_bills_total_figure(frame, field, title, unit, "#1f6e68"))
             if not annual.empty:
                 result["figures"] += [plots.build_gas_advance_tariff_plot(annual), plots.build_gas_bills_decomposition_figure(annual)]
-            result["figures"] += [plots.build_gas_missingness_figure(invoices), plots.build_gas_field_availability_figure(invoices)]
+            result["figures"].append(plots.build_gas_missingness_figure(invoices))
         result["tables"] = [contract_table(invoices, kind), table("Gas invoices", invoices), table("Gas tariff history", tariffs)]
         if invoices.empty and tariffs.empty:
             result["message"] = "No gas invoices in this period."

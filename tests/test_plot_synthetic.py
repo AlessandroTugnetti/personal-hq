@@ -69,3 +69,31 @@ def test_contract_table_preserves_identifiers_as_plain_values():
     identifier = '<b>Example & Co</b>'
     result = table("Contract", pd.DataFrame({"Provider": [identifier]}))
     assert result["rows"] == [{"Provider": identifier}]
+
+
+def test_gas_consumption_uses_one_measured_unit_and_does_not_invent_percentages():
+    from app.consumption import summarize
+
+    frame = pd.DataFrame({
+        "timestamp": pd.to_datetime(["2025-01-01", "2026-01-01", "2026-01-02"]),
+        "gas_volume_m3": [0, 1, 2],
+        "gas_energy_kwh": [0, 10, None],
+    })
+    result = summarize(frame, "gas")
+    day, month, year = result["periods"]
+    assert result["unit"] == "m³"
+    assert day["total"] == 2 and day["previous"] is None and day["change"] is None
+    assert month["total"] == year["total"] == 3
+    assert month["previous"] == 0 and month["change"] is None
+
+
+def test_leap_day_consumption_has_no_daily_baseline():
+    from app.consumption import summarize
+
+    frame = pd.DataFrame({
+        "timestamp": pd.to_datetime(["2023-02-28 11:00", "2023-02-28 13:00", "2024-02-29 12:00"]),
+        "consumption_kwh": [2, 9, 3],
+    })
+    day, month, year = summarize(frame, "electricity")["periods"]
+    assert day["previous"] is None
+    assert month["previous"] == year["previous"] == 2

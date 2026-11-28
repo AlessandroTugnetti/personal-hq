@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 from datetime import date
-from functools import lru_cache
 import json
 from math import isfinite
 from pathlib import Path
@@ -12,8 +11,6 @@ from threading import RLock
 import pandas as pd
 from pdfminer.pdfexceptions import PDFException
 from pdfplumber.utils.exceptions import PdfminerException
-from plotly.io import to_json
-from plotly.offline import get_plotlyjs
 from starlette.applications import Starlette
 from starlette.concurrency import run_in_threadpool
 from starlette.middleware.base import BaseHTTPMiddleware
@@ -24,6 +21,7 @@ from starlette.staticfiles import StaticFiles
 import uvicorn
 
 from app import callbacks, views
+from app.chart_data import chart_data
 from app.owner_access import HOST, ORIGIN, PORT, owner_key
 from config.settings import load_settings
 from utils.car_data import append_fueling_entry, append_maintenance_entry, set_todo_completion
@@ -45,21 +43,12 @@ class ClientInput(ValueError):
 
 def encode(document):
     if "figures" in document:
-        document["figures"] = [json.loads(to_json(figure)) for figure in document["figures"]]
+        document["figures"] = [chart_data(figure) for figure in document["figures"]]
     return JSONResponse(document)
 
 
 async def home(request):
     return FileResponse(STATIC / "index.html")
-
-
-@lru_cache(maxsize=1)
-def plotly_asset():
-    return get_plotlyjs().encode("utf-8")
-
-
-def plotly_script(request):
-    return Response(plotly_asset(), media_type="text/javascript")
 
 
 def health(request):
@@ -209,7 +198,7 @@ async def write_view(request: Request):
 
 def create_app(*, key: str):
     application = Starlette(routes=[
-        Route("/", home), Route("/health", health), Route("/plotly.js", plotly_script),
+        Route("/", home), Route("/health", health),
         Route("/api/view/{name}", read_view), Route("/api/export/{kind}.csv", csv_download),
         Route("/api/write/{action}", write_view, methods=["POST"]),
     ])

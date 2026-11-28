@@ -1,0 +1,10 @@
+{
+  "private": true,
+  "scripts": {
+    "build": "esbuild entry.js --bundle --minify --legal-comments=none --format=esm --outfile=../../app/static/vendor/echarts/echarts.js"
+  },
+  "dependencies": {
+    "echarts": "6.1.0",
+    "esbuild": "0.28.1"
+  }
+}

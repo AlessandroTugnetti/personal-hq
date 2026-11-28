@@ -69,3 +69,6 @@ _site/
 .bundle/
 vendor/
 :memory:.ses
+
+# Local chart build dependencies
+node_modules/

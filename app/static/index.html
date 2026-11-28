@@ -4,24 +4,22 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="theme-color" content="#0f1623">
-  <title>Utilities Dashboard</title>
+  <title>Personal HQ</title>
   <link rel="icon" type="image/png" sizes="48x48" href="/static/favicon.png">
   <link rel="stylesheet" href="/static/vendor/gentelella/gentelella.css">
   <link rel="stylesheet" href="/static/dashboard.css">
-  <script src="/plotly.js" defer></script>
   <script src="/static/charts.js" defer></script>
   <script src="/static/dashboard.js" defer></script>
 </head>
 <body>
   <aside id="dashboard-bar" class="sidebar" hidden>
-    <a class="sidebar-brand" href="#energy" aria-label="Utilities home">
+    <a class="sidebar-brand" href="#utilities" aria-label="Personal HQ home">
       <img src="/static/helmet-cat.png" alt="" width="38" height="38">
-      <span class="brand-name">Utilities</span>
+      <span class="brand-name">Personal HQ</span>
     </a>
     <nav class="sidebar-nav" aria-label="Dashboard">
       <div class="nav-group">
-        <a class="nav-link" href="#energy"><span class="icon icon-energy" aria-hidden="true"></span><span class="nav-text">Energy</span></a>
-        <a class="nav-link" href="#bills"><span class="icon icon-bills" aria-hidden="true"></span><span class="nav-text">Bills</span></a>
+        <a class="nav-link" href="#utilities"><span class="icon icon-energy" aria-hidden="true"></span><span class="nav-text">Utilities</span></a>
         <a class="nav-link" href="#vehicle"><span class="icon icon-vehicle" aria-hidden="true"></span><span class="nav-text">Vehicle</span></a>
       </div>
     </nav>
@@ -32,7 +30,7 @@
     <div class="topbar-left">
       <button id="sidebar-toggle" class="sidebar-toggle" type="button" aria-label="Toggle navigation" aria-controls="dashboard-bar" aria-expanded="false"><span class="icon icon-menu" aria-hidden="true"></span></button>
       <div class="breadcrumb" aria-label="Current section">
-        <span>Utilities</span><span class="sep" aria-hidden="true">/</span><span id="breadcrumb-section" class="current">Energy</span>
+        <span>Personal HQ</span><span class="sep" aria-hidden="true">/</span><span id="breadcrumb-section" class="current">Utilities</span>
       </div>
     </div>
     <span class="private-status"><span class="status-dot" aria-hidden="true"></span> Private</span>
@@ -40,53 +38,32 @@
   <main id="authorize" class="lock-screen">
     <div class="card lock-card">
       <img src="/static/helmet-cat.png" alt="A skeptical tabby wearing an orange mining helmet" width="112" height="112">
-      <h1>Utilities Dashboard</h1>
+      <h1>Personal HQ</h1>
       <p id="authorization-status" role="status">Checking browser authorization…</p>
       <noscript>Enable JavaScript to authorize this browser and view your records.</noscript>
     </div>
   </main>
   <main id="dashboard-content" hidden>
     <div class="heading">
-      <div><h1 id="page-title">Energy</h1><p id="page-description"></p></div>
+      <div><h1 id="page-title">Utilities</h1></div>
       <button id="sync" class="btn btn-primary" type="button"><span aria-hidden="true">↻</span> Refresh readings</button>
     </div>
     <p id="notice" role="status" aria-live="polite"></p>
-    <div id="range-stats" class="tiles" aria-label="Readings in the selected range"></div>
-    <div class="chart-tools">
-      <details class="filter-disclosure">
-        <summary>Chart options</summary>
-        <div id="controls"></div>
-      </details>
+    <div class="view-controls">
+      <div class="chart-tabs" id="utility-tabs" role="group" aria-label="Utilities view">
+        <button class="chart-tab" type="button" data-view="energy">Consumption</button>
+        <button class="chart-tab" type="button" data-view="bills">Bills</button>
+      </div>
+      <div id="controls"></div>
       <div id="actions"></div>
     </div>
-    <div class="workspace">
-      <aside id="meter-panel" class="card" aria-labelledby="meter-heading" hidden>
-        <div class="card-header"><h2 id="meter-heading" class="card-title">Meters</h2></div>
-        <div id="meter-status"></div>
-      </aside>
-      <div class="workspace-main">
-        <div id="range-home">
-          <form id="date-range" class="range-panel" aria-label="Date range" hidden>
-            <div id="range-presets" class="chart-tabs" role="group" aria-label="Quick date ranges">
-              <button class="chart-tab" type="button" data-days="7">7 days</button>
-              <button class="chart-tab" type="button" data-days="30">30 days</button>
-              <button class="chart-tab" type="button" data-days="90">90 days</button>
-              <button class="chart-tab" type="button" data-days="0">All</button>
-            </div>
-            <details id="custom-range">
-              <summary>Custom dates</summary>
-              <div class="range-dates">
-                <label for="range-start">From<input id="range-start" type="date"></label>
-                <label for="range-end">Through<input id="range-end" type="date"></label>
-              </div>
-              <p id="range-error" class="error" role="status" hidden></p>
-            </details>
-          </form>
-        </div>
-        <p id="chart-status" class="visually-hidden" role="status"></p>
-        <div id="output" aria-busy="false"></div>
-      </div>
-    </div>
+    <form id="date-range" class="range-panel" aria-label="Invoice date range" hidden>
+      <label for="range-start">From<input id="range-start" type="date"></label>
+      <label for="range-end">Through<input id="range-end" type="date"></label>
+      <p id="range-error" class="error" role="status" hidden></p>
+    </form>
+    <p id="chart-status" class="visually-hidden" role="status"></p>
+    <div id="output" aria-busy="false"></div>
   </main>
 </body>
 </html>

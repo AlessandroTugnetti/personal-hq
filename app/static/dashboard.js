@@ -1,25 +1,17 @@
 "use strict";
 
 const byId = (id) => document.getElementById(id);
-const sectionInfo = {
-  energy: ["Energy", "Leneda electricity and gas readings"],
-  bills: ["Bills", "Electricity, sharing, and gas invoices"],
-  vehicle: ["Vehicle", "Mileage, fuel, maintenance, and due dates"],
-};
 const defaults = {
-  energy: {kind: "electricity", view: "overview"},
+  energy: {kind: "electricity"},
   bills: {kind: "electricity"},
   vehicle: {view: "overview"},
 };
 let current;
 let activeParams;
-let meterStatus = {};
-let meterKey;
-let controlKey;
 let viewRequest;
-let pendingRender = Promise.resolve();
-let renderedSection;
 let sequence = 0;
+let selectedPeriod;
+let controlKey;
 let ownerKey;
 const ownerStorage = "utilities.owner";
 const narrowLayout = window.matchMedia("(max-width: 51rem)");
@@ -84,18 +76,10 @@ async function api(endpoint, init = {}) {
   return body;
 }
 
-function statIcon(icon, color) {
-  const badge = element("span", undefined, `stat-icon ${color}`);
-  badge.setAttribute("aria-hidden", "true");
-  badge.append(element("span", undefined, `icon icon-${icon}`));
-  return badge;
-}
-
-function showTiles(container, tiles, icons = []) {
+function showTiles(container, tiles) {
   container.replaceChildren();
-  for (const [index, [label, value]] of Object.entries(tiles).entries()) {
+  for (const [label, value] of Object.entries(tiles)) {
     const tile = element("article", undefined, "card stat");
-    if (icons[index]) tile.append(statIcon(...icons[index]));
     const info = element("div", undefined, "stat-content");
     info.append(element("span", label, "stat-label"), element("strong", value, "stat-value"));
     tile.append(info);
@@ -103,149 +87,106 @@ function showTiles(container, tiles, icons = []) {
   }
 }
 
-function showReadingSummary(summary) {
-  const container = byId("range-stats");
-  if (!summary) {
-    container.replaceChildren();
-    return;
-  }
-  const number = new Intl.NumberFormat(undefined, {maximumFractionDigits: 2});
-  const format = (value) => [number.format(value), summary.unit].filter(Boolean).join(" ");
-  showTiles(container, {
-    Readings: number.format(summary.count),
-    "Average reading": format(summary.average),
-    "Peak reading": format(summary.peak),
-  }, [["bills", "teal"], ["bars", "blue"], ["energy", "yellow"]]);
-}
-
-function showMeters(meters, params) {
-  const container = byId("meter-status");
-  container.replaceChildren();
-  byId("meter-panel").hidden = !Object.keys(meters).length;
-  const dateFormat = new Intl.DateTimeFormat(undefined, {dateStyle: "medium", timeZone: "UTC"});
-  for (const [kind, info] of Object.entries(meters)) {
-    const isElectric = kind === "electricity";
-    const tile = element("button", undefined, "meter");
-    tile.type = "button";
-    tile.setAttribute("aria-pressed", String(params.get("kind") === kind));
-    const detail = info.through ? `${dateFormat.format(new Date(info.through))} · ${info.records.toLocaleString()} readings`
-      : info.configured ? "Ready to refresh" : "Import readings or configure Leneda";
-    const infoBlock = element("span");
-    infoBlock.append(element("strong", isElectric ? "Electricity" : "Gas", "meter-name"),
-      element("small", detail, "meter-detail"));
-    tile.append(statIcon(isElectric ? "energy" : "gas", isElectric ? "teal" : "yellow"), infoBlock);
-    tile.onclick = () => {
-      if (params.get("kind") === kind) return;
-      const next = new URLSearchParams(activeParams);
-      next.set("kind", kind);
-      next.delete("metric");
-      openView("energy", next);
-    };
-    container.append(tile);
-  }
-}
-
-function presetRange(days) {
-  const latest = meterStatus[activeParams.get("kind")]?.through;
-  if (!days || !latest) return ["", ""];
-  const first = new Date(latest);
-  first.setUTCDate(first.getUTCDate() - days + 1);
-  return [first.toISOString().slice(0, 10), latest];
-}
-
 function showDateRange(params) {
-  const visible = current === "bills" || (current === "energy" && ["overview", "heatmaps"].includes(params.get("view")));
-  range.hidden = !visible;
+  range.hidden = current !== "bills";
+  byId("range-start").value = params.get("start") ?? "";
+  byId("range-end").value = params.get("end") ?? "";
   byId("range-error").hidden = true;
-  if (!visible) return;
-  const start = params.get("start") || "";
-  const end = params.get("end") || "";
-  byId("range-start").value = start;
-  byId("range-end").value = end;
-  let preset = false;
-  for (const shortcut of byId("range-presets").querySelectorAll("button")) {
-    const days = Number(shortcut.dataset.days);
-    const [first, last] = presetRange(days);
-    shortcut.hidden = Boolean(days && (current !== "energy" || !last));
-    const selected = !shortcut.hidden && first === start && last === end;
-    shortcut.setAttribute("aria-pressed", String(selected));
-    shortcut.classList.toggle("active", selected);
-    preset ||= selected;
-  }
-  if (!preset && (start || end)) byId("custom-range").open = true;
 }
 
-function changeRange(start, end) {
+range.onchange = () => {
+  const start = byId("range-start").value;
+  const end = byId("range-end").value;
   const error = byId("range-error");
-  const reversed = Boolean(start && end && start > end);
-  error.hidden = !reversed;
-  error.textContent = reversed ? "Through must be on or after From." : "";
-  if (reversed) return;
+  error.hidden = !(start && end && start > end);
+  error.textContent = error.hidden ? "" : "Through must be on or after From.";
+  if (!error.hidden) return;
   const next = new URLSearchParams(activeParams);
   for (const [key, value] of [["start", start], ["end", end]]) {
     if (value) next.set(key, value);
     else next.delete(key);
   }
   openView(current, next);
+};
+range.onsubmit = (event) => event.preventDefault();
+
+const utilityTabs = byId("utility-tabs");
+for (const tab of utilityTabs.querySelectorAll("button")) {
+  tab.onclick = () => {
+    if (tab.dataset.view !== current) openView(tab.dataset.view, new URLSearchParams({kind: activeParams.get("kind")}));
+  };
 }
 
-byId("date-range").onchange = () => changeRange(byId("range-start").value, byId("range-end").value);
-byId("date-range").onsubmit = (event) => event.preventDefault();
-for (const shortcut of byId("range-presets").querySelectorAll("button")) {
-  shortcut.onclick = () => changeRange(...presetRange(Number(shortcut.dataset.days)));
-}
-
-function addAnchors(form, values) {
-  const anchors = values.getAll("anchor");
-  const more = button("Add a date", () => {
-    const count = form.querySelectorAll('[name="anchor"]').length;
-    if (count < 6) form.insertBefore(field("anchor", `Date ${count + 1}`, "date"), more);
-    more.disabled = count >= 5;
-  });
-  for (const [index, value] of (anchors.length ? anchors : [""]).entries()) {
-    form.append(field("anchor", `Date ${index + 1}`, "date", value));
-  }
-  if (anchors.length < 6) form.append(more);
-}
-
-function selectControls(params, payload) {
-  const form = element("form", undefined, "card panel filter-panel");
-  form.setAttribute("aria-label", "Chart filters");
-  const add = (key, label, choices) => form.append(field(key, label, choices, params.get(key) ?? Object.keys(choices)[0]));
-  const mode = params.get("view");
-  if (current === "energy" || current === "bills") {
-    add("kind", "Meter", {electricity: "Electricity", gas: "Gas"});
-  }
-  if (current === "energy") {
-    add("view", "View", {overview: "Overview", comparison: "Period comparison", intraday: "Daily profiles", heatmaps: "Heatmaps"});
-    if (Object.keys(payload.metrics ?? {}).length) {
-      form.append(field("metric", "Metric", payload.metrics, params.get("metric") || payload.metric));
-    }
-    if (mode === "comparison") add("period", "Group by", {month: "Month", day: "Day", week: "Week", year: "Year"});
-    if (mode === "comparison" || mode === "intraday") addAnchors(form, params);
-    if (mode !== "overview") add("resolution", "Resolution", {"15min": "15 minutes", hour: "Hourly"});
-    if (mode !== "heatmaps") add("style", "Chart", {line: "Line", bar: "Bar"});
-    if (mode === "intraday") add("summary", "Profile", {overlay: "Overlay", mean: "Average", median: "Median", sum: "Sum"});
-    if (mode === "heatmaps") {
-      add("aggregate", "Aggregation", {mean: "Mean", median: "Median", sum: "Sum", min: "Minimum", max: "Maximum"});
-      if (params.get("kind") === "electricity") {
-        add("exceedance", "Exceedance", {count: "Count", average_magnitude: "Average magnitude", share: "Share"});
-      }
-    }
-  } else if (current === "vehicle") {
-    add("view", "View", {overview: "Overview", fueling: "Fueling", maintenance: "Maintenance", tasks: "Tasks"});
-  }
-  form.onchange = (event) => {
-    const value = new FormData(form);
-    const next = new URLSearchParams([...value].filter(([, entry]) => entry));
-    for (const key of ["start", "end"]) {
-      if (activeParams.has(key)) next.set(key, activeParams.get(key));
-    }
-    if (event.target.name === "kind") next.delete("metric");
+function selectControls(params) {
+  const vehicle = current === "vehicle";
+  const name = vehicle ? "view" : "kind";
+  const choices = vehicle ? {overview: "Overview", fueling: "Fueling", maintenance: "Maintenance", tasks: "Tasks"}
+    : {electricity: "Electricity", gas: "Gas"};
+  const control = field(name, vehicle ? "View" : "Meter", choices, params.get(name));
+  control.querySelector("select").onchange = (event) => {
+    const next = new URLSearchParams(activeParams);
+    next.set(name, event.target.value);
     openView(current, next);
   };
-  form.onsubmit = (event) => event.preventDefault();
-  return form;
+  return control;
+}
+
+async function showConsumption(data, output, cancelled) {
+  const tiles = element("div", undefined, "tiles consumption-tiles");
+  const date = new Date(data.through + "Z");
+  const cutoff = new Intl.DateTimeFormat(undefined, {
+    dateStyle: "medium", timeStyle: "short", timeZone: "UTC",
+  }).format(date);
+  const chart = element("div", undefined, "comparison-chart");
+  chart.id = "consumption-chart";
+  const buttons = [];
+
+  async function select(period) {
+    selectedPeriod = period?.period;
+    for (const tile of buttons) tile.setAttribute("aria-expanded", String(tile.dataset.period === selectedPeriod));
+    chart.hidden = !period;
+    chart.toggleAttribute("aria-busy", Boolean(period));
+    try {
+      await renderDashboardCharts(chart, period ? [period.chart] : [], () => cancelled() || selectedPeriod !== period?.period);
+    } catch {
+      if (!cancelled()) note("The consumption chart could not load.", true);
+    } finally {
+      if (selectedPeriod === period?.period) chart.removeAttribute("aria-busy");
+    }
+  }
+
+  for (const period of data.periods) {
+    const title = period.period[0].toUpperCase() + period.period.slice(1);
+    const tile = element("button", undefined, "card consumption-tile");
+    tile.type = "button";
+    tile.dataset.period = period.period;
+    tile.setAttribute("aria-controls", chart.id);
+    tile.setAttribute("aria-expanded", "false");
+    const total = element("strong", amountFormat.format(period.total), "consumption-total");
+    total.append(element("span", data.unit, "consumption-unit"));
+    const label = element("span", title, "consumption-label");
+    label.append(element("span", "⌄", "tile-open"));
+    label.lastChild.setAttribute("aria-hidden", "true");
+    const comparison = element("span", undefined, "consumption-comparison");
+    if (period.change == null) {
+      comparison.textContent = period.previous === 0 ? "Prior year total was zero" : "No comparable reading last year";
+    } else {
+      const direction = period.change > 0 ? "up" : period.change < 0 ? "down" : "flat";
+      const arrow = {up: "↑", down: "↓", flat: "→"}[direction];
+      const change = Math.abs(period.change);
+      const magnitude = change > 0 && change < 0.01 ? "<0.01%" : `${amountFormat.format(change)}%`;
+      const delta = element("span", `${arrow} ${magnitude}`, `delta ${direction}`);
+      delta.setAttribute("aria-label", `${direction === "flat" ? "No change" : direction + " " + magnitude}`);
+      comparison.append(delta, document.createTextNode(" vs last year"));
+    }
+    if (period.coverage_differs) comparison.append(element("span", "Reading coverage differs", "coverage-note"));
+    tile.append(label, total, comparison);
+    tile.onclick = () => select(selectedPeriod === period.period ? undefined : period);
+    tiles.append(tile);
+    buttons.push(tile);
+  }
+  output.append(element("p", `Readings through ${cutoff} · ${data.timezone.replaceAll("_", " ")}`, "reading-cutoff"), tiles, chart);
+  await select(data.periods.find((period) => period.period === selectedPeriod));
 }
 
 async function submitAction(name, body, contentType = "application/json", filename = null) {
@@ -301,11 +242,11 @@ function downloads(entries) {
 }
 
 function actions(params) {
-  if (current === "energy") return [downloads({electricity: "Electricity CSV", gas: "Gas CSV"})];
+  if (current === "energy") return [downloads({[params.get("kind")]: "Export readings"})];
   if (current === "bills") {
     const uploader = actionForm("Import a PDF invoice", [
       field("type", "Invoice type", {electricity: "Electricity supplier", sharing: "Energy sharing",
-        gas: "Gas, auto-detect", "gas-settlement": "Gas annual settlement", "gas-advance": "Gas monthly advance"}, "electricity"),
+        gas: "Gas, auto-detect", "gas-settlement": "Gas annual settlement", "gas-advance": "Gas monthly advance"}, params.get("kind")),
       field("invoice", "PDF file", "file", "", true),
     ], (data) => {
       const file = data.get("invoice");
@@ -388,99 +329,73 @@ function showTasks(tasks, root) {
 async function display() {
   const requestId = ++sequence;
   const [section, query] = location.hash.slice(1).split("?");
-  const nextSection = Object.hasOwn(sectionInfo, section) ? section : "energy";
-  const sectionChanged = current !== nextSection;
-  current = nextSection;
   const params = new URLSearchParams(query);
+  const next = section === "vehicle" ? "vehicle" : section === "bills" || params.get("view") === "bills" ? "bills" : "energy";
+  if (next !== current || params.get("kind") !== activeParams?.get("kind") && params.has("kind")) selectedPeriod = undefined;
+  current = next;
   for (const [key, value] of Object.entries(defaults[current])) if (!params.has(key)) params.set(key, value);
   activeParams = params;
   viewRequest?.abort();
   viewRequest = new AbortController();
+  const vehicle = current === "vehicle";
   for (const link of byId("dashboard-bar").querySelectorAll("nav a")) {
-    const active = link.hash === `#${current}`;
+    const active = link.hash === (vehicle ? "#vehicle" : "#utilities");
     link.classList.toggle("active", active);
     if (active) link.setAttribute("aria-current", "page");
     else link.removeAttribute("aria-current");
   }
-  [byId("page-title").textContent, byId("page-description").textContent] = sectionInfo[current];
-  byId("breadcrumb-section").textContent = sectionInfo[current][0];
+  const title = vehicle ? "Vehicle" : "Utilities";
+  byId("page-title").textContent = title;
+  byId("breadcrumb-section").textContent = title;
   byId("sync").hidden = current !== "energy";
-  const output = byId("output");
-  output.classList.toggle("pending-section", Boolean(renderedSection && renderedSection !== current));
-  output.setAttribute("aria-busy", "true");
-  byId("chart-status").textContent = "Updating charts…";
-  if (sectionChanged) byId("custom-range").open = false;
-  showDateRange(params);
-  const rangeHome = byId("range-home");
-  if (sectionChanged || range.hidden) {
-    if (range.parentElement !== rangeHome) rangeHome.append(range);
-  }
-  if (sectionChanged || params.get("view") !== "overview") showReadingSummary();
-  const nextMeterKey = current === "energy" ? params.get("kind") : "";
-  if (nextMeterKey !== meterKey) {
-    meterKey = nextMeterKey;
-    showMeters(nextMeterKey ? meterStatus : {}, params);
-  }
-  const controls = byId("controls");
-  if (sectionChanged) {
-    controlKey = undefined;
-    controls.replaceChildren(selectControls(params, {}));
-  }
-  const options = new URLSearchParams(params);
-  options.delete("start");
-  options.delete("end");
-  options.sort();
-  const nextControlKey = `${current}?${options}`;
-  if (sectionChanged || nextControlKey !== controlKey) {
+  utilityTabs.hidden = vehicle;
+  for (const tab of utilityTabs.querySelectorAll("button")) tab.setAttribute("aria-pressed", String(tab.dataset.view === current));
+  const key = [current, params.get("kind"), params.get("view")].join("/");
+  if (key !== controlKey) {
+    controlKey = key;
+    byId("controls").replaceChildren(selectControls(params));
     byId("actions").replaceChildren(...actions(params));
   }
+  showDateRange(params);
+  const output = byId("output");
+  clearDashboardCharts(output);
+  output.setAttribute("aria-busy", "true");
+  byId("chart-status").textContent = "Loading records…";
+  const cancelled = () => requestId !== sequence;
   try {
     const data = await api(`/api/view/${current}?${params}`, {signal: viewRequest.signal});
-    if (requestId !== sequence) return;
-    if (nextControlKey !== controlKey) {
-      controlKey = nextControlKey;
-      controls.replaceChildren(selectControls(params, data));
+    if (cancelled()) return;
+    if (data.message) output.append(element("p", data.message, "card panel"));
+    if (current === "energy" && data.periods.length) await showConsumption(data, output, cancelled);
+    if (cancelled()) return;
+    if (data.metrics) {
+      const tiles = element("div", undefined, "tiles");
+      showTiles(tiles, data.metrics);
+      output.append(tiles);
     }
-    pendingRender = pendingRender.catch(() => {}).then(async () => {
-      if (requestId !== sequence) return;
-      let grid = output.querySelector(".charts-grid");
-      if (!grid) {
-        grid = element("div", undefined, "charts-grid");
-        output.append(grid);
-      }
-      const figures = (data.figures ?? []).filter((figure) => figure.data.length);
-      const chartRange = figures.length && !range.hidden ? range : null;
-      if (!chartRange && range.parentElement !== rangeHome) rangeHome.append(range);
-      await renderDashboardCharts(grid, figures, () => requestId !== sequence, chartRange);
-      if (requestId !== sequence) return;
-      showReadingSummary(data.reading_summary);
-      for (const child of [...output.children]) if (child !== grid) child.remove();
-      if (data.message) output.prepend(element("p", data.message, "card panel"));
-      if (data.metrics && current !== "energy") {
-        const tiles = element("div", undefined, "tiles");
-        showTiles(tiles, data.metrics);
-        output.prepend(tiles);
-      }
-      for (const table of data.tables ?? []) showTable(table, output);
-      if (data.tasks) showTasks(data.tasks, output);
-      renderedSection = nextSection;
-      output.classList.remove("pending-section");
-    });
-    await pendingRender;
-    if (requestId === sequence) byId("chart-status").textContent = "Charts updated.";
+    const figures = (data.figures ?? []).filter((figure) => figure.series.length);
+    if (figures.length) {
+      const grid = element("div", undefined, "charts-grid");
+      output.append(grid);
+      await renderDashboardCharts(grid, figures, cancelled);
+    }
+    if (cancelled()) return;
+    for (const table of data.tables ?? []) showTable(table, output);
+    if (data.tasks) showTasks(data.tasks, output);
+    byId("chart-status").textContent = "Records loaded.";
   } catch (error) {
-    if (requestId === sequence) {
-      note(error.message, true);
-      byId("chart-status").textContent = "";
-    }
+    if (!cancelled()) note(error.message, true);
   } finally {
-    if (requestId === sequence) output.setAttribute("aria-busy", "false");
+    if (!cancelled()) output.setAttribute("aria-busy", "false");
   }
 }
 
 function openView(section, params) {
   note("");
-  const target = `#${section}?${params}`;
+  const next = new URLSearchParams(params);
+  if (section === "bills") next.set("view", "bills");
+  if (section === "energy") next.delete("view");
+  const target = `#${section === "vehicle" ? "vehicle" : "utilities"}?${next}`;
   if (location.hash === target) display();
   else location.hash = target;
 }
@@ -518,9 +433,6 @@ byId("sync").onclick = async () => {
   note("Refreshing readings…");
   try {
     await submitAction("refresh", "{}");
-    ({meters: meterStatus} = await api("/api/view/status"));
-    meterKey = undefined;
-    controlKey = undefined;
     note("Refresh complete.");
     await display();
   } catch (error) {
@@ -540,7 +452,6 @@ async function start() {
       byId("authorization-status").textContent = "This browser is locked. Open the dashboard from its installer to authorize this browser.";
       return;
     }
-    ({meters: meterStatus} = await status.json());
     if (pending) localStorage.setItem(ownerStorage, pending);
     byId("authorize").hidden = true;
     byId("dashboard-bar").hidden = false;

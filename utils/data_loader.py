@@ -263,15 +263,20 @@ def _source_rank(source: object) -> int:
 
 
 def resolve_source_conflicts(frame: pd.DataFrame, energy_type: str) -> pd.DataFrame:
-    if frame.empty or "timestamp" not in frame.columns or "source" not in frame.columns:
+    if frame.empty or "timestamp" not in frame.columns:
         return frame
+    timezone = load_settings().timezone
+    if "source" not in frame.columns:
+        return normalize_metering_timestamps(frame, timezone).sort_values("timestamp", na_position="last").reset_index(drop=True)
     source_values = frame["source"].astype("string").fillna("unknown")
     invoice_mask = source_values.str.contains("invoice", case=False, na=False)
     metering = frame.loc[~invoice_mask].copy()
     invoices = frame.loc[invoice_mask].copy()
+    if not invoices.empty:
+        invoices["timestamp"] = normalize_metering_timestamps(invoices, timezone)["timestamp"]
     if metering.empty:
-        return frame
-    metering = normalize_metering_timestamps(metering, load_settings().timezone)
+        return invoices
+    metering = normalize_metering_timestamps(metering, timezone)
     metering["_interval_key"] = interval_keys(metering)
     metering["source_rank"] = source_values.loc[~invoice_mask].map(_source_rank).astype("int16")
     duplicate_mask = metering.duplicated(subset=["_interval_key"], keep=False)
@@ -306,7 +311,7 @@ def normalize_leneda_intervals(frame: pd.DataFrame, energy_type: str) -> pd.Data
     legacy quarter-hour assumption is used only when no energy is available.
     Gas energy and volume are separate measurements and never aliases.
     """
-    if frame.empty or energy_type != "electricity":
+    if frame.empty or energy_type != "electricity" or "source" not in frame:
         return frame
     normalized = frame.copy()
     source_values = normalized["source"].astype("string").fillna("")

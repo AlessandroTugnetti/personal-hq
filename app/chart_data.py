@@ -1,0 +1,47 @@
+"""Send only the data and axis labels needed to render billing and vehicle charts."""
+from collections import Counter
+from datetime import date
+import math
+
+import numpy as np
+import pandas as pd
+
+
+def chart_data(figure):
+    layout = figure.layout
+    series = []
+    categories = {}
+    for trace in figure.data:
+        if trace.x is None or trace.y is None:
+            continue
+        values = {}
+        occurrences = Counter()
+        for x, y in zip(trace.x, trace.y):
+            if pd.isna(x):
+                continue
+            label = pd.Timestamp(x).strftime("%Y-%m-%d") if isinstance(x, (date, np.datetime64)) else str(x)
+            value = float(y) if pd.notna(y) else None
+            key = (label, occurrences[label])
+            occurrences[label] += 1
+            values[key] = value if value is not None and math.isfinite(value) else None
+        if not values:
+            continue
+        categories.update(dict.fromkeys(values))
+        bar = trace.type == "bar"
+        series.append({
+            "name": trace.name or layout.title.text or "Value",
+            "type": "bar" if bar else "line",
+            "axis": int(trace.yaxis == "y2"),
+            "stack": (trace.offsetgroup or "total") if bar and layout.barmode in {"stack", "relative"} else None,
+            "values": values,
+        })
+    labels = list(categories)
+    if labels and all(label[:4].isdigit() and label[4:5] == "-" for label, _ in labels):
+        labels.sort()
+    for item in series:
+        values = item.pop("values")
+        item["points"] = [values.get(label) for label in labels]
+    axes = [layout.yaxis.title.text or ""]
+    if any(item["axis"] == 1 for item in series):
+        axes.append(layout.yaxis2.title.text or "")
+    return {"title": layout.title.text or "", "axes": axes, "categories": [label for label, _ in labels], "series": series}
