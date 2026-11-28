@@ -22,6 +22,9 @@ let renderedSection;
 let sequence = 0;
 let ownerKey;
 const ownerStorage = "utilities.owner";
+const narrowLayout = window.matchMedia("(max-width: 51rem)");
+const navigation = byId("sidebar-toggle");
+const range = byId("date-range");
 
 function element(tag, label, className) {
   const node = document.createElement(tag);
@@ -81,32 +84,56 @@ async function api(endpoint, init = {}) {
   return body;
 }
 
-function showTiles(container, tiles) {
+function statIcon(icon, color) {
+  const badge = element("span", undefined, `stat-icon ${color}`);
+  badge.setAttribute("aria-hidden", "true");
+  badge.append(element("span", undefined, `icon icon-${icon}`));
+  return badge;
+}
+
+function showTiles(container, tiles, icons = []) {
   container.replaceChildren();
-  for (const [label, value] of Object.entries(tiles)) {
-    const tile = element("article", undefined, "tile");
-    tile.append(element("span", label, "tile-label"), element("strong", value));
+  for (const [index, [label, value]] of Object.entries(tiles).entries()) {
+    const tile = element("article", undefined, "card stat");
+    if (icons[index]) tile.append(statIcon(...icons[index]));
+    const info = element("div", undefined, "stat-content");
+    info.append(element("span", label, "stat-label"), element("strong", value, "stat-value"));
+    tile.append(info);
     container.append(tile);
   }
+}
+
+function showReadingSummary(summary) {
+  const container = byId("range-stats");
+  if (!summary) {
+    container.replaceChildren();
+    return;
+  }
+  const number = new Intl.NumberFormat(undefined, {maximumFractionDigits: 2});
+  const format = (value) => [number.format(value), summary.unit].filter(Boolean).join(" ");
+  showTiles(container, {
+    Readings: number.format(summary.count),
+    "Average reading": format(summary.average),
+    "Peak reading": format(summary.peak),
+  }, [["bills", "teal"], ["bars", "blue"], ["energy", "yellow"]]);
 }
 
 function showMeters(meters, params) {
   const container = byId("meter-status");
   container.replaceChildren();
+  byId("meter-panel").hidden = !Object.keys(meters).length;
   const dateFormat = new Intl.DateTimeFormat(undefined, {dateStyle: "medium", timeZone: "UTC"});
   for (const [kind, info] of Object.entries(meters)) {
     const isElectric = kind === "electricity";
-    const tile = element("button", undefined, "tile meter");
+    const tile = element("button", undefined, "meter");
     tile.type = "button";
     tile.setAttribute("aria-pressed", String(params.get("kind") === kind));
-    const label = element("span", undefined, "tile-label");
-    const icon = element("span", undefined, `icon ${isElectric ? "icon-energy" : "icon-gas"}`);
-    icon.setAttribute("aria-hidden", "true");
-    label.append(icon, isElectric ? "Electricity" : "Gas");
-    const value = info.through ? dateFormat.format(new Date(info.through)) : "No readings yet";
-    const detail = info.through ? `Latest reading · ${info.records.toLocaleString()} records`
+    const detail = info.through ? `${dateFormat.format(new Date(info.through))} · ${info.records.toLocaleString()} readings`
       : info.configured ? "Ready to refresh" : "Import readings or configure Leneda";
-    tile.append(label, element("strong", value), element("small", detail));
+    const infoBlock = element("span");
+    infoBlock.append(element("strong", isElectric ? "Electricity" : "Gas", "meter-name"),
+      element("small", detail, "meter-detail"));
+    tile.append(statIcon(isElectric ? "energy" : "gas", isElectric ? "teal" : "yellow"), infoBlock);
     tile.onclick = () => {
       if (params.get("kind") === kind) return;
       const next = new URLSearchParams(activeParams);
@@ -128,19 +155,24 @@ function presetRange(days) {
 
 function showDateRange(params) {
   const visible = current === "bills" || (current === "energy" && ["overview", "heatmaps"].includes(params.get("view")));
-  byId("date-range").hidden = !visible;
+  range.hidden = !visible;
   byId("range-error").hidden = true;
   if (!visible) return;
   const start = params.get("start") || "";
   const end = params.get("end") || "";
   byId("range-start").value = start;
   byId("range-end").value = end;
+  let preset = false;
   for (const shortcut of byId("range-presets").querySelectorAll("button")) {
     const days = Number(shortcut.dataset.days);
     const [first, last] = presetRange(days);
     shortcut.hidden = Boolean(days && (current !== "energy" || !last));
-    shortcut.setAttribute("aria-pressed", String(first === start && last === end));
+    const selected = !shortcut.hidden && first === start && last === end;
+    shortcut.setAttribute("aria-pressed", String(selected));
+    shortcut.classList.toggle("active", selected);
+    preset ||= selected;
   }
+  if (!preset && (start || end)) byId("custom-range").open = true;
 }
 
 function changeRange(start, end) {
@@ -177,7 +209,7 @@ function addAnchors(form, values) {
 }
 
 function selectControls(params, payload) {
-  const form = element("form", undefined, "panel filter-panel");
+  const form = element("form", undefined, "card panel filter-panel");
   form.setAttribute("aria-label", "Chart filters");
   const add = (key, label, choices) => form.append(field(key, label, choices, params.get(key) ?? Object.keys(choices)[0]));
   const mode = params.get("view");
@@ -223,7 +255,7 @@ async function submitAction(name, body, contentType = "application/json", filena
 }
 
 function actionForm(title, fields, action) {
-  const outer = element("details", undefined, "panel");
+  const outer = element("details", undefined, "card panel");
   outer.append(element("summary", title));
   const form = element("form");
   const save = element("button", "Save");
@@ -307,7 +339,7 @@ function actions(params) {
 
 function showTable({title, rows, total}, root) {
   if (!rows.length) return;
-  const panel = element("details", undefined, "data");
+  const panel = element("details", undefined, "card data");
   panel.append(element("summary", `${title} (${total.toLocaleString()})`));
   if (total > rows.length) panel.append(element("p", `Showing the first ${rows.length} records`, "muted"));
   const wrap = element("div", undefined, "table-scroll");
@@ -329,7 +361,7 @@ function showTable({title, rows, total}, root) {
 }
 
 function showTasks(tasks, root) {
-  const panel = element("div", undefined, "panel");
+  const panel = element("div", undefined, "card panel");
   panel.append(element("h2", "Vehicle tasks"));
   if (!tasks.length) panel.append(element("p", "No tasks in the vehicle ledger.", "muted"));
   for (const task of tasks) {
@@ -364,17 +396,26 @@ async function display() {
   activeParams = params;
   viewRequest?.abort();
   viewRequest = new AbortController();
-  for (const link of document.querySelectorAll("nav a")) {
-    if (link.hash === `#${current}`) link.setAttribute("aria-current", "page");
+  for (const link of byId("dashboard-bar").querySelectorAll("nav a")) {
+    const active = link.hash === `#${current}`;
+    link.classList.toggle("active", active);
+    if (active) link.setAttribute("aria-current", "page");
     else link.removeAttribute("aria-current");
   }
   [byId("page-title").textContent, byId("page-description").textContent] = sectionInfo[current];
+  byId("breadcrumb-section").textContent = sectionInfo[current][0];
   byId("sync").hidden = current !== "energy";
   const output = byId("output");
   output.classList.toggle("pending-section", Boolean(renderedSection && renderedSection !== current));
   output.setAttribute("aria-busy", "true");
   byId("chart-status").textContent = "Updating charts…";
+  if (sectionChanged) byId("custom-range").open = false;
   showDateRange(params);
+  const rangeHome = byId("range-home");
+  if (sectionChanged || range.hidden) {
+    if (range.parentElement !== rangeHome) rangeHome.append(range);
+  }
+  if (sectionChanged || params.get("view") !== "overview") showReadingSummary();
   const nextMeterKey = current === "energy" ? params.get("kind") : "";
   if (nextMeterKey !== meterKey) {
     meterKey = nextMeterKey;
@@ -408,10 +449,13 @@ async function display() {
         output.append(grid);
       }
       const figures = (data.figures ?? []).filter((figure) => figure.data.length);
-      await renderDashboardCharts(grid, figures, () => requestId !== sequence);
+      const chartRange = figures.length && !range.hidden ? range : null;
+      if (!chartRange && range.parentElement !== rangeHome) rangeHome.append(range);
+      await renderDashboardCharts(grid, figures, () => requestId !== sequence, chartRange);
       if (requestId !== sequence) return;
+      showReadingSummary(data.reading_summary);
       for (const child of [...output.children]) if (child !== grid) child.remove();
-      if (data.message) output.prepend(element("p", data.message, "panel"));
+      if (data.message) output.prepend(element("p", data.message, "card panel"));
       if (data.metrics && current !== "energy") {
         const tiles = element("div", undefined, "tiles");
         showTiles(tiles, data.metrics);
@@ -440,6 +484,34 @@ function openView(section, params) {
   if (location.hash === target) display();
   else location.hash = target;
 }
+
+function setNavigation(state) {
+  document.body.dataset.nav = state;
+  const open = state === "open";
+  navigation.setAttribute("aria-expanded", String(narrowLayout.matches ? open : state !== "compact"));
+  byId("sidebar-backdrop").hidden = !open;
+}
+
+navigation.onclick = () => {
+  const state = narrowLayout.matches ? "open" : "compact";
+  const next = document.body.dataset.nav === state ? "" : state;
+  setNavigation(next);
+  if (next === "open") byId("dashboard-bar").querySelector("nav a.active")?.focus();
+};
+narrowLayout.addEventListener("change", () => setNavigation(""));
+byId("sidebar-backdrop").onclick = () => { setNavigation(""); navigation.focus(); };
+byId("dashboard-bar").addEventListener("click", (event) => {
+  if (narrowLayout.matches && event.target.closest("a")) {
+    setNavigation("");
+    navigation.focus();
+  }
+});
+window.addEventListener("keydown", (event) => {
+  if (event.key === "Escape" && document.body.dataset.nav === "open") {
+    setNavigation("");
+    navigation.focus();
+  }
+});
 
 byId("sync").onclick = async () => {
   byId("sync").disabled = true;
@@ -472,7 +544,9 @@ async function start() {
     if (pending) localStorage.setItem(ownerStorage, pending);
     byId("authorize").hidden = true;
     byId("dashboard-bar").hidden = false;
+    byId("topbar").hidden = false;
     byId("dashboard-content").hidden = false;
+    setNavigation("");
     window.addEventListener("hashchange", display);
     await display();
   } catch {

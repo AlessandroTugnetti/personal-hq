@@ -1,13 +1,17 @@
 "use strict";
 
-const chartFont = "ui-monospace, SFMono-Regular, Consolas, monospace";
-const chartInk = "#d0dcd8";
-const chartGrid = "#36494a";
+const theme = getComputedStyle(document.documentElement);
+const chartFont = theme.getPropertyValue("--font").trim();
+const chartInk = theme.getPropertyValue("--text-secondary").trim();
+const chartSurface = theme.getPropertyValue("--bg-surface").trim();
+const chartGrid = "rgba(179,188,203,0.20)";
+const chartAccent = theme.getPropertyValue("--primary").trim();
+const chartAzure = theme.getPropertyValue("--azure").trim();
 const chartColors = {
-  "#1f3a93": "#57c8b7", "#163c8a": "#57c8b7", "#ff7f11": "#f4aa72", "#ff6f00": "#f4aa72",
+  "#1f3a93": chartAccent, "#163c8a": chartAccent, "#ff7f11": "#f4aa72", "#ff6f00": "#f4aa72",
   "#2b9348": "#9cce87", "#137547": "#9cce87", "#d62828": "#ff8786", "#b71c1c": "#ff8786",
   "#b5179e": "#e995c1", "#c2185b": "#e995c1", "#6a4c93": "#b6a6ed", "#6a1b9a": "#b6a6ed",
-  "#f4b400": "#eccc76", "#118ab2": "#8ac5ef", "#00bcd4": "#73d8ea", "#5b6ee1": "#a3adff",
+  "#f4b400": "#eccc76", "#118ab2": chartAzure, "#00bcd4": "#73d8ea", "#5b6ee1": "#a3adff",
   "#0d47a1": "#a3adff", "#283593": "#a3adff", "#8c564b": "#d9a594", "#8d5524": "#d5b783",
   "#8b5e34": "#d5b783", "#6d4c41": "#d9a594", "#c1121f": "#ff8786", "#9b2226": "#ff8786",
 };
@@ -20,13 +24,16 @@ function chartTrace(source, title) {
   if (source.line?.color) trace.line = {...source.line, color: chartColor(source.line.color)};
   if (source.marker?.color) trace.marker = {...source.marker, color: chartColor(source.marker.color)};
   if (source.fill === "tozeroy" && source.fillcolor === "rgba(53,91,79,0.08)") {
-    trace.fillcolor = "rgba(87,200,183,0.18)";
+    trace.fillcolor = "rgba(26,187,156,0.20)";
+    trace.fillgradient = {type: "vertical", colorscale: [
+      [0, "rgba(26,187,156,0.02)"], [1, "rgba(26,187,156,0.36)"],
+    ]};
   }
   if (source.type === "heatmap") {
     const exceedance = /exceedance/i.test(title);
     trace.colorscale = exceedance
-      ? [[0, "#273639"], [.38, "#86514a"], [.72, "#ed8b62"], [1, "#ffe0a2"]]
-      : [[0, "#253839"], [.32, "#285e61"], [.68, "#54b4a3"], [1, "#d5efbb"]];
+      ? [[0, "#242d43"], [.38, "#86514a"], [.72, "#ed8b62"], [1, "#ffe0a2"]]
+      : [[0, "#253248"], [.32, "#25557d"], [.68, "#1abb9c"], [1, "#bffbe4"]];
     trace.colorbar = {...source.colorbar, thickness: 11, outlinewidth: 0, tickfont: {size: 11}};
     trace.xgap = 1;
     trace.ygap = 1;
@@ -39,14 +46,14 @@ function chartLayout(source, heatmap, cardWidth) {
   const {title, height, width, ...layout} = source;
   Object.assign(layout, {
     autosize: true,
-    paper_bgcolor: "#182527",
-    plot_bgcolor: "#182527",
-    margin: {l: 44, r: 22, t: 26, b: 42},
+    paper_bgcolor: chartSurface,
+    plot_bgcolor: chartSurface,
+    margin: {l: 44, r: 22, t: 18, b: heatmap ? 42 : 75},
     font: {...source.font, family: chartFont, color: chartInk, size: 11},
-    colorway: ["#57c8b7", "#f4aa72", "#b6a6ed", "#9cce87", "#8ac5ef", "#ff8786"],
-    hoverlabel: {bgcolor: "#e9f3ed", bordercolor: "#e9f3ed", font: {family: chartFont, color: "#172628", size: 12}},
+    colorway: [chartAccent, chartAzure, "#f4aa72", "#b6a6ed", "#9cce87", "#ff8786"],
+    hoverlabel: {bgcolor: "#253248", bordercolor: "#50627b", font: {family: chartFont, color: "#f4f7fc", size: 12}},
     hoverdistance: 22,
-    legend: {...source.legend, orientation: "h", x: 0, y: 1.01, xanchor: "left", yanchor: "bottom",
+    legend: {...source.legend, orientation: "h", x: 0, y: -0.23, xanchor: "left", yanchor: "top",
       bgcolor: "transparent", font: {size: 11, color: chartInk}},
   });
   for (const [key, axis] of Object.entries(source)) {
@@ -54,13 +61,13 @@ function chartLayout(source, heatmap, cardWidth) {
     const vertical = key.startsWith("y");
     const styled = {...axis, automargin: true, showline: !vertical && !heatmap,
       showgrid: !heatmap && vertical && !axis.overlaying && axis.showgrid !== false,
-      linecolor: chartGrid, gridcolor: chartGrid, zerolinecolor: chartGrid,
+      linecolor: chartGrid, gridcolor: chartGrid, griddash: "dot", zerolinecolor: chartGrid,
       tickfont: {...axis.tickfont, size: 11, color: chartInk},
       title: axis.title ? {...axis.title, font: {size: 12, color: chartInk}} : undefined};
     if (!vertical && !heatmap && !axis.tickvals) {
       styled.nticks = cardWidth < 500 ? 5 : 8;
       styled.showspikes = true;
-      styled.spikecolor = "#8aa7a2";
+      styled.spikecolor = "#8a9db5";
       styled.spikedash = "dot";
       styled.spikemode = "across";
       styled.spikesnap = "hovered data";
@@ -85,7 +92,9 @@ function chartLayout(source, heatmap, cardWidth) {
 function chartCard(title) {
   const card = document.createElement("figure");
   const caption = document.createElement("figcaption");
+  caption.className = "chart-header";
   const heading = document.createElement("h2");
+  heading.className = "card-title";
   heading.textContent = title;
   caption.append(heading);
   const canvas = document.createElement("div");
@@ -94,7 +103,15 @@ function chartCard(title) {
   return card;
 }
 
-async function renderDashboardCharts(grid, figures, canceled) {
+const chartResize = new ResizeObserver((entries) => {
+  for (const {target, contentRect} of entries) {
+    if (contentRect.width && target.classList.contains("js-plotly-plot")) {
+      window.Plotly.Plots.resize(target).catch(() => {});
+    }
+  }
+});
+
+async function renderDashboardCharts(grid, figures, canceled, range) {
   const reusable = new Map([...grid.children].map((card) => [card.dataset.title, card]));
   for (const [index, figure] of figures.entries()) {
     if (canceled()) return;
@@ -103,16 +120,22 @@ async function renderDashboardCharts(grid, figures, canceled) {
     const card = reusable.get(title) ?? chartCard(title);
     reusable.delete(title);
     card.dataset.title = title;
-    card.className = index === 0 || heatmap ? "chart chart--wide" : "chart";
+    card.className = index === 0 || heatmap ? "card chart chart--wide" : "card chart";
     if (grid.children[index] !== card) grid.insertBefore(card, grid.children[index] ?? null);
-    await window.Plotly.react(card.querySelector(".plot"), figure.data.map((trace) => chartTrace(trace, title)),
+    const caption = card.querySelector("figcaption");
+    if (index === 0 && range && range.parentElement !== caption) caption.append(range);
+    const plot = card.querySelector(".plot");
+    await window.Plotly.react(plot, figure.data.map((trace) => chartTrace(trace, title)),
       chartLayout(figure.layout ?? {}, heatmap, card.clientWidth), {
         responsive: true, displaylogo: false, displayModeBar: "hover", showSendToCloud: false,
         modeBarButtons: [["toImage", "zoom2d", "pan2d", "resetScale2d"]],
       });
+    chartResize.observe(plot);
   }
   for (const card of reusable.values()) {
-    window.Plotly.purge(card.querySelector(".plot"));
+    const plot = card.querySelector(".plot");
+    chartResize.unobserve(plot);
+    window.Plotly.purge(plot);
     card.remove();
   }
 }

@@ -25,7 +25,9 @@ python3.14 -m venv .venv
 
 Open **Open my dashboard** on the [project site](https://alessandrotugnetti.github.io/utilities-dashboard/) or bookmark the [local dashboard](http://127.0.0.1:8501/). It works on the computer where the app runs. The public page has no connection to your private data.
 
-On Energy, select a date preset or change either date to update the charts. Presets end on the latest available reading for the selected meter. The monthly comparison shows full invoices for the billing months in the selected range. Open **Chart options** to change the metric, chart type, or view.
+On Energy, use the presets or **Custom dates** in the chart header. Changing the range updates the reading cards and charts together. Presets end on the latest available reading for the selected meter. The monthly comparison shows full invoices for the billing months in the selected range. Open **Chart options** to change the metric, chart type, or view.
+
+The local dashboard uses styles from [Gentelella v4.2.2](https://github.com/ColorlibHQ/gentelella/tree/v4.2.2) and renders its charts with Plotly. Both are served by the dashboard from local assets. Gentelella's MIT license is included with its styles.
 
 Run the install command again to restart after configuration changes. Use `open` in place of `install` to authorize the current default browser again, or `uninstall` to remove the login service. On another operating system, start `.venv/bin/python -m app.dashboard` and run `.venv/bin/python -m app.owner_access` once to authorize the browser.
 

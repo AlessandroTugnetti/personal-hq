@@ -14,7 +14,7 @@ from utils.contract_details import latest_contract_details
 from utils.data_loader import (
     available_metric_specs, default_metric_column, load_electricity_bills_data,
     load_electricity_sharing_bills_data, load_energy_data, load_gas_advance_history,
-    load_gas_bills_data,
+    load_gas_bills_data, metric_unit,
 )
 
 
@@ -76,6 +76,14 @@ def energy(query):
     plot = "Thin bar plot" if query.get("style") == "bar" else "Line plot"
     start, end = date_window(query, frame.timestamp)
     if mode == "overview":
+        readings = plots._slice_window(plots._prepared(kind), start, end)
+        values = pd.to_numeric(readings.get(metric, pd.Series(dtype=float)), errors="coerce")
+        values = values.replace([float("inf"), float("-inf")], float("nan")).dropna()
+        if not values.empty:
+            result["reading_summary"] = {
+                "count": len(values), "average": float(values.mean()),
+                "peak": float(values.max()), "unit": metric_unit(metric),
+            }
         window = (start, end) if query.get("start") or query.get("end") else None
         result["figures"] = [
             plots.build_time_series_figure(frame, kind, start, end, plot_type=plot, metric_column=metric),

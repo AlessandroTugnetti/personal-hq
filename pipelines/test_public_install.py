@@ -43,6 +43,8 @@ def test_empty_dashboard_opens_all_modules():
     app = dashboard.create_app(key=EXAMPLE)
     assert request(app, "/")[0] == 200
     assert request(app, "/static/dashboard.js")[0] == 200
+    assert request(app, "/static/vendor/gentelella/gentelella.css")[0] == 200
+    assert request(app, "/static/vendor/gentelella/LICENSE.txt")[0] == 200
     for view, options in (
         ("status", ""),
         ("energy", "kind=electricity"),
@@ -116,7 +118,9 @@ def test_energy_overview_updates_every_chart_for_the_selected_range():
     app = dashboard.create_app(key=EXAMPLE)
     status, body = request(app, "/api/view/energy", query="start=2025-03-01&end=2025-03-01")
     assert status == 200, body
-    readings, trend, bills = json.loads(body)["figures"]
+    payload = json.loads(body)
+    assert payload["reading_summary"] == {"count": 1, "average": 4.0, "peak": 4.0, "unit": "kW"}
+    readings, trend, bills = payload["figures"]
     assert {str(value)[:10] for trace in readings["data"] for value in trace["x"]} == {"2025-03-01"}
     assert [value[:10] for value in trend["data"][0]["x"]] == ["2025-03-01"]
     assert trend["data"][0]["y"] == [3]
@@ -124,7 +128,9 @@ def test_energy_overview_updates_every_chart_for_the_selected_range():
 
     status, body = request(app, "/api/view/energy", query="end=2024-12-31")
     assert status == 200, body
-    assert json.loads(body)["message"] == "No readings or bills in this date range."
+    payload = json.loads(body)
+    assert payload["message"] == "No readings or bills in this date range."
+    assert "reading_summary" not in payload
 
 
 def test_vehicle_import_post_and_export(tmp_path):
