@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from collections.abc import Callable
 from time import perf_counter
 
 import pandas as pd
@@ -20,19 +21,21 @@ from utils.data_loader import clear_data_cache, load_electricity_bills_data, loa
 from utils.file_utils import get_logger, write_master_csv
 
 
-def refresh_canonical_datasets() -> tuple[pd.DataFrame, pd.DataFrame]:
+def refresh_canonical_datasets(progress: Callable[[int, str], None]) -> tuple[pd.DataFrame, pd.DataFrame]:
     settings = load_settings()
     performance_logger = get_logger("performance", settings.paths.logs_dir)
     started = perf_counter()
 
     raw_exists = (settings.paths.data_dir / "raw" / "leneda_raw.parquet").is_file()
-    for energy, process, master in (
+    for index, (energy, process, master) in enumerate((
         ("electricity", process_electricity, settings.paths.electricity_master),
         ("gas", process_gas, settings.paths.gas_master),
-    ):
+    )):
+        progress(index, f"Refreshing {energy} readings")
         if settings.has_leneda_live_sync(energy) or raw_exists or master.is_file():
             process()
             clear_data_cache(energy)
+    progress(2, "Loading updated readings and invoices")
     clear_figure_cache()
 
     stage_started = perf_counter()

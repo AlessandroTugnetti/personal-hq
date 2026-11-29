@@ -49,19 +49,18 @@
       <button id="sync" class="btn btn-primary" type="button"><span aria-hidden="true">↻</span> Refresh readings</button>
     </div>
     <p id="notice" role="status" aria-live="polite"></p>
+    <div class="refresh-progress" id="refresh-progress" hidden>
+      <label for="refresh-bar" id="refresh-label">Preparing to refresh</label>
+      <progress id="refresh-bar" value="0" max="3"></progress>
+    </div>
     <div class="view-controls">
-      <div class="chart-tabs" id="utility-tabs" role="group" aria-label="Utilities view">
-        <button class="chart-tab" type="button" data-view="energy">Consumption</button>
-        <button class="chart-tab" type="button" data-view="bills">Bills</button>
+      <div class="chart-tabs" id="utility-tabs" role="group" aria-label="Utility type">
+        <button class="chart-tab" type="button" data-kind="electricity">Electricity</button>
+        <button class="chart-tab" type="button" data-kind="gas">Gas</button>
       </div>
       <div id="controls"></div>
       <div id="actions"></div>
     </div>
-    <form id="date-range" class="range-panel" aria-label="Invoice date range" hidden>
-      <label for="range-start">From<input id="range-start" type="date"></label>
-      <label for="range-end">Through<input id="range-end" type="date"></label>
-      <p id="range-error" class="error" role="status" hidden></p>
-    </form>
     <p id="chart-status" class="visually-hidden" role="status"></p>
     <div id="output" aria-busy="false"></div>
   </main>

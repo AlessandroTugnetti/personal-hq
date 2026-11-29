@@ -4,6 +4,8 @@ from math import isfinite
 
 import pandas as pd
 
+from utils.data_loader import THRESHOLD_KW
+
 
 MEASURES = {
     "electricity": (("kWh", ("active_consumption_kwh", "consumption_kwh")),),
@@ -23,8 +25,6 @@ PERIODS = {
 def _readings(frame, kind):
     if frame.empty:
         return pd.Series(dtype=float), None
-    if "source" in frame:
-        frame = frame.loc[~frame.source.astype("string").str.contains("invoice", case=False, na=False)]
     timestamps = pd.DatetimeIndex(frame.timestamp)
     candidates = []
     for unit, aliases in MEASURES[kind]:
@@ -43,43 +43,124 @@ def _readings(frame, kind):
     return max(candidates, key=lambda candidate: candidate[0].index[-1])
 
 
-def _buckets(readings, cutoff, period):
-    frequency, grouping, labels = PERIODS[period]
-    start = cutoff.to_period(frequency).start_time
-    window = readings.loc[start:cutoff]
+def _window(readings, cutoff, period):
+    frequency = PERIODS[period][0]
+    return readings.loc[cutoff.to_period(frequency).start_time:cutoff]
+
+
+def _points(window, period, aggregate="sum"):
+    _, grouping, labels = PERIODS[period]
     keys = window.index.hour if grouping == "h" else window.index.day - 1 if grouping == "D" else window.index.month - 1
-    totals = window.groupby(keys).sum().reindex(range(len(labels)))
-    return window, [float(value) if pd.notna(value) else None for value in totals]
+    totals = window.groupby(keys).agg(aggregate).reindex(range(len(labels)))
+    return [float(value) if pd.notna(value) else None for value in totals]
+
+
+def _matched_readings(current, prior):
+    if current.empty or prior.empty:
+        return current.iloc[:0], prior.iloc[:0]
+
+    def calendar_keys(window):
+        stamps = window.index
+        dates = (stamps.month * 100 + stamps.day)
+        times = stamps - stamps.normalize()
+        keys = pd.DataFrame({"date": dates, "time": times, "timestamp": stamps, "value": window.array})
+        # A repeated clock interval in autumn can only match an equally repeated interval.
+        keys["occurrence"] = keys.groupby(["date", "time"]).cumcount()
+        return keys
+
+    pairs = calendar_keys(current).merge(calendar_keys(prior), on=["date", "time", "occurrence"],
+                                          suffixes=("_current", "_prior"), validate="one_to_one")
+    return tuple(pd.Series(pairs[f"value_{side}"].to_numpy(), index=pd.DatetimeIndex(pairs[f"timestamp_{side}"]))
+                 for side in ("current", "prior"))
+
+
+def _historical_peaks(readings, latest):
+    history = readings.loc[readings.index.normalize() < latest.normalize()]
+    if history.empty:
+        return {"day": [], "month": [], "year": []}
+
+    cadence = {}
+    for year, samples in history.groupby(history.index.year):
+        gaps = samples.index.to_series().diff().dropna()
+        plausible = gaps.loc[gaps.gt(pd.Timedelta(0)) & gaps.le(pd.Timedelta(days=1))]
+        if not plausible.empty:
+            cadence[year] = plausible.value_counts().index[0].total_seconds()
+
+    def complete_bins(frequency, seconds):
+        totals = history.groupby(history.index.floor(frequency)).agg(["sum", "count"])
+        interval = totals.index.year.map(cadence).to_numpy(dtype=float)
+        # Leave room for a clock change, but keep partial readings from ranking as whole periods.
+        complete = (interval <= seconds) & (totals["count"] * interval >= 0.95 * seconds)
+        return totals.loc[complete, "sum"]
+
+    def rank(totals, slot, labels):
+        if totals.empty:
+            return []
+        samples = pd.DataFrame({"slot": slot, "total": totals.to_numpy(), "year": totals.index.year})
+        by_year = samples.groupby(["slot", "year"], as_index=False)["total"].mean()
+        by_year["weight"] = 0.5 ** ((latest.year - by_year.year) / 2)
+        by_year["weighted"] = by_year.total * by_year.weight
+        scores = by_year.groupby("slot")[["weighted", "weight"]].sum()
+        scores["average"] = scores.weighted / scores.weight
+        return [
+            {"label": labels[int(index)], "average": float(value)}
+            for index, value in scores.average.nlargest(3).items()
+        ]
+
+    hours = complete_bins("h", 3600)
+    hours = hours.loc[(hours.index.month == latest.month) & (hours.index.dayofweek == latest.dayofweek)]
+    days = complete_bins("D", 86400)
+    month_days = days.loc[days.index.month == latest.month]
+    months = days.groupby(days.index.to_period("M")).agg(["mean", "count"])
+    months = months.loc[months["count"].ge(0.8 * months.index.days_in_month), "mean"]
+    return {
+        "day": rank(hours, hours.index.hour, PERIODS["day"][2]),
+        "month": rank(month_days, month_days.index.day - 1, PERIODS["month"][2]),
+        "year": rank(months, months.index.month - 1, PERIODS["year"][2]),
+    }
 
 
 def summarize(frame, kind):
+    if "source" in frame:
+        frame = frame.loc[~frame.source.astype("string").str.contains("invoice", case=False, na=False)]
     readings, unit = _readings(frame, kind)
     if readings.empty:
         return {"periods": [], "message": "No consumption readings yet. Add meter data or configure Leneda, then refresh."}
 
     latest = readings.index[-1]
     previous = latest - pd.DateOffset(years=1)
+    power = pd.Series(dtype=float)
+    if kind == "electricity":
+        power_columns = frame.reindex(columns=["active_power_kw", "power_kw"])
+        power = pd.to_numeric(power_columns["active_power_kw"], errors="coerce").fillna(
+            pd.to_numeric(power_columns["power_kw"], errors="coerce"))
+        power.index = pd.DatetimeIndex(frame.timestamp)
+        power = power.loc[power.ge(0) & power.lt(float("inf")) & power.index.notna()].sort_index()
+    peaks = _historical_peaks(readings, latest)
     periods = []
     for period, (_, _, labels) in PERIODS.items():
-        current, current_points = _buckets(readings, latest, period)
-        if period == "day" and latest.day != previous.day:
-            prior, prior_points = readings.iloc[:0], [None] * len(labels)
-        else:
-            prior, prior_points = _buckets(readings, previous, period)
+        current = _window(readings, latest, period)
+        comparable = period != "day" or latest.day == previous.day
+        prior_cutoff = previous
+        if latest.day != previous.day:
+            prior_cutoff = previous.normalize() + pd.Timedelta(days=1) - pd.Timedelta(nanoseconds=1)
+        prior = _window(readings, prior_cutoff, period) if comparable else readings.iloc[:0]
+        matched_current, matched_prior = _matched_readings(current, prior)
+        paired = not matched_prior.empty
         total = float(current.sum())
-        baseline = float(prior.sum()) if not prior.empty else None
-        change = 100 * (total - baseline) / baseline if baseline else None
-        # Unequal coverage can happen after missed readings, a meter installation, or DST.
-        coverage_differs = not prior.empty and (
-            len(current) != len(prior)
-            or [value is None for value in current_points] != [value is None for value in prior_points]
-        )
+        baseline = float(matched_prior.sum()) if paired else None
+        change = 100 * (float(matched_current.sum()) - baseline) / baseline if baseline else None
+        matched_subset = paired and (len(matched_current) < len(current) or len(matched_prior) < len(prior))
+        current_points = _points(matched_current if paired else current, period)
+        prior_points = _points(matched_prior, period)
         periods.append({
             "period": period, "total": total, "previous": baseline,
             "change": change if change is not None and isfinite(change) else None,
-            "coverage_differs": coverage_differs,
+            "matched_subset": matched_subset,
+            "historical_peaks": peaks[period],
             "chart": {
                 "title": f"{period.title()} consumption",
+                "glossary": "The card total includes all readings. The comparison and both lines use only calendar intervals measured in both years. Without a match, the chart shows the current series.",
                 "axes": [unit],
                 "categories": labels,
                 "series": [
@@ -89,4 +170,21 @@ def summarize(frame, kind):
                 "comparison": True,
             },
         })
+        if kind == "electricity":
+            peak = _points(_window(power, latest, period), period, "max")
+            prior_peak = _points(_window(power, prior_cutoff, period), period, "max") if comparable else [None] * len(labels)
+            if any(point is not None for point in peak + prior_peak):
+                periods[-1]["exceedance"] = {
+                    "title": "Power demand above 3 kW",
+                    "glossary": "Each point shows the highest recorded power in its hour, day or month. Values above the dashed 3 kW line exceeded the threshold.",
+                    "axes": ["kW"], "categories": labels, "comparison": True,
+                    "series": [
+                        {"name": str(latest.year), "type": "line", "points": peak},
+                        {"name": str(previous.year), "type": "line", "points": prior_peak},
+                        {"name": "3 kW threshold", "type": "line", "reference": True, "opacity": 0.72,
+                         "points": [THRESHOLD_KW] * len(labels)},
+                    ],
+                }
+            else:
+                periods[-1]["exceedance_message"] = "No recorded power readings for the 3 kW comparison."
     return {"through": latest.isoformat(), "unit": unit, "periods": periods}

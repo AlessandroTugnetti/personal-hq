@@ -6,7 +6,7 @@ import json
 from math import isfinite
 from pathlib import Path
 from secrets import compare_digest
-from threading import RLock
+from threading import Lock, RLock
 
 import pandas as pd
 from pdfminer.pdfexceptions import PDFException
@@ -29,9 +29,11 @@ from utils.data_loader import load_energy_data
 
 STATIC = Path(__file__).with_name("static")
 STATE_LOCK = RLock()
+REFRESH_LOCK = Lock()
+REFRESH_STATE = {"running": False, "completed": 0, "total": 3, "label": ""}
 MAX_PDF = 20 * 1024 * 1024
 VIEWS = {"status": lambda _: views.status(), "energy": views.energy, "bills": views.bills,
-         "vehicle": views.vehicle}
+         "vehicle": views.vehicle, "utilities": views.utilities}
 CSP = ("default-src 'self'; script-src 'self' blob:; style-src 'self' 'unsafe-inline'; "
        "img-src 'self' data: blob:; worker-src 'self' blob:; object-src 'none'; "
        "base-uri 'none'; frame-ancestors 'none'; form-action 'self'")
@@ -63,7 +65,7 @@ def read_view(request):
         try:
             return encode(VIEWS[name](request.query_params))
         except (ValueError, OverflowError):
-            return JSONResponse({"error": "Check the selected dates and display options."}, status_code=400)
+            return JSONResponse({"error": "Check the selected display options."}, status_code=400)
 
 
 def csv_download(request):
@@ -96,10 +98,33 @@ async def bounded_body(request, limit):
     return bytes(data)
 
 
+async def refresh_status(request):
+    with REFRESH_LOCK:
+        return JSONResponse(dict(REFRESH_STATE))
+
+
 def refresh():
-    with STATE_LOCK:
-        callbacks.refresh_canonical_datasets()
-        return views.status()
+    def progress(completed, label):
+        with REFRESH_LOCK:
+            REFRESH_STATE.update(completed=completed, label=label)
+
+    with REFRESH_LOCK:
+        if REFRESH_STATE["running"]:
+            raise ClientInput("Readings are already refreshing.")
+        REFRESH_STATE.update(running=True, completed=0, label="Preparing to refresh")
+    try:
+        with STATE_LOCK:
+            callbacks.refresh_canonical_datasets(progress)
+            status = views.status()
+        progress(REFRESH_STATE["total"], "Readings refreshed")
+        return status
+    except Exception:
+        with REFRESH_LOCK:
+            REFRESH_STATE["label"] = "Refresh failed"
+        raise
+    finally:
+        with REFRESH_LOCK:
+            REFRESH_STATE["running"] = False
 
 
 def import_invoice(kind, filename, content):
@@ -199,7 +224,7 @@ async def write_view(request: Request):
 def create_app(*, key: str):
     application = Starlette(routes=[
         Route("/", home), Route("/health", health),
-        Route("/api/view/{name}", read_view), Route("/api/export/{kind}.csv", csv_download),
+        Route("/api/refresh", refresh_status), Route("/api/view/{name}", read_view), Route("/api/export/{kind}.csv", csv_download),
         Route("/api/write/{action}", write_view, methods=["POST"]),
     ])
     application.mount("/static", StaticFiles(directory=STATIC), name="static")

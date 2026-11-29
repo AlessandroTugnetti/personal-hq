@@ -42,8 +42,6 @@ def latest_contract_details(bills: pd.DataFrame, energy: str) -> dict:
     for label, key in specs:
         if energy == "gas" and key in {"installation_no", "contract_end_date"}:
             continue
-        if energy == "electricity" and key in {"contract_no", "contract_start"}:
-            continue
         value = _text(row.get(key)) or _text(account.get(key))
         if value and key in {"contract_start", "contract_end_date"}:
             parsed = pd.to_datetime(value, errors="coerce")

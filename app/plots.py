@@ -158,7 +158,11 @@ def build_bills_total_figure(dataframe: pd.DataFrame, y_column: str, title: str,
         fig = go.Figure()
         if prepared.empty:
             return apply_dashboard_layout(fig, title)
-        fig.add_trace(go.Scatter(x=prepared["period_end"], y=prepared[y_column], mode="lines+markers", name=title, line={"color": color, "width": 3}, marker={"size": 7}))
+        values = prepared[y_column]
+        if values.count() == 1:
+            fig.add_trace(go.Bar(x=prepared["period_end"], y=values, name=title, marker_color=color))
+        else:
+            fig.add_trace(go.Scatter(x=prepared["period_end"], y=values, mode="lines", name=title, line={"color": color, "width": 3}))
         fig.update_xaxes(title_text="Billing month")
         fig.update_yaxes(title_text=y_title)
         return apply_dashboard_layout(fig, title)
@@ -259,13 +263,15 @@ def _monthly_supplier_energy_tariff(dataframe: pd.DataFrame) -> pd.DataFrame:
     if frame.empty:
         return pd.DataFrame(columns=["period_end", "supplier_energy_tariff_eur_per_kwh"])
     frame["period_end"] = frame["period_end"].dt.to_period("M").dt.to_timestamp("M")
-    quantity = pd.to_numeric(frame["consumption_kwh"], errors="coerce")
-    amounts = frame.reindex(columns=["energie_consommation_jour_unit_price", "energy_amount_eur"])
-    printed_tariff = pd.to_numeric(amounts["energie_consommation_jour_unit_price"], errors="coerce")
-    printed_tariff = printed_tariff.where(printed_tariff <= 1, printed_tariff * 0.01)
-    derived_tariff = pd.to_numeric(amounts["energy_amount_eur"], errors="coerce") / quantity.replace(0, np.nan)
-    frame["_unit_price"] = printed_tariff.fillna(derived_tariff)
-    frame["_quantity"] = quantity
+    columns = frame.reindex(columns=["consumption_kwh", "energie_consommation_jour_quantity",
+                                     "energie_consommation_jour_unit_price", "energy_amount_eur"]).apply(
+        pd.to_numeric, errors="coerce")
+    line_quantity = columns["energie_consommation_jour_quantity"].where(lambda values: values.gt(0))
+    printed_tariff = columns["energie_consommation_jour_unit_price"]
+    printed_tariff = printed_tariff.where(printed_tariff.abs().le(1), printed_tariff * 0.01)
+    derived_tariff = columns["energy_amount_eur"] / line_quantity
+    frame["_unit_price"] = derived_tariff.fillna(printed_tariff)
+    frame["_quantity"] = columns["consumption_kwh"]
     frame = frame.loc[frame["_unit_price"].notna() & frame["_quantity"].notna() & frame["_quantity"].gt(0)].copy()
     if frame.empty:
         return pd.DataFrame(columns=["period_end", "supplier_energy_tariff_eur_per_kwh"])
@@ -312,7 +318,7 @@ def _combined_electricity_monthly_frame(electricity_bills: pd.DataFrame, sharing
     sharing_consumption = _monthly_series(sharing_bills, "shared_consumption_kwh", "sharing_consumption_kwh")
     sharing_tariff = _monthly_weighted_unit_price(
         sharing_bills,
-        unit_price_column="all_in_eur_per_kwh",
+        unit_price_column="energy_unit_price_eur_per_kwh",
         quantity_column="shared_consumption_kwh",
         output_column="sharing_tariff_eur_per_kwh",
     )
@@ -367,9 +373,15 @@ def _combined_electricity_monthly_frame(electricity_bills: pd.DataFrame, sharing
     combined["supplier_usage_share"] = pd.to_numeric(combined["supplier_consumption_kwh"], errors="coerce") / usage_denominator
     combined["sharing_usage_share"] = pd.to_numeric(combined["sharing_consumption_kwh"], errors="coerce") / usage_denominator
     combined["total_all_in_eur_per_kwh"] = combined["total_electricity_bill_eur"] / usage_denominator
-    supplier_tariff_weighted = combined["supplier_usage_share"] * pd.to_numeric(combined["supplier_energy_tariff_eur_per_kwh"], errors="coerce")
-    sharing_tariff_weighted = combined["sharing_usage_share"] * pd.to_numeric(combined["sharing_tariff_eur_per_kwh"], errors="coerce")
-    combined["weighted_energy_tariff_eur_per_kwh"] = pd.concat([supplier_tariff_weighted, sharing_tariff_weighted], axis=1).sum(axis=1, min_count=1)
+    used_without_rate = (
+        (combined["supplier_consumption_kwh"].gt(0) & combined["supplier_energy_tariff_eur_per_kwh"].isna())
+        | (combined["sharing_consumption_kwh"].gt(0) & combined["sharing_tariff_eur_per_kwh"].isna())
+    )
+    supplier_charge = combined["supplier_usage_share"] * combined["supplier_energy_tariff_eur_per_kwh"]
+    sharing_charge = combined["sharing_usage_share"] * combined["sharing_tariff_eur_per_kwh"]
+    combined["weighted_energy_tariff_eur_per_kwh"] = (
+        pd.concat([supplier_charge, sharing_charge], axis=1).sum(axis=1, min_count=1).mask(used_without_rate)
+    )
     combined["month"] = combined["period_end"].dt.strftime("%Y-%m")
     return combined
 
@@ -435,7 +447,7 @@ def build_combined_electricity_consumption_figure(electricity_bills: pd.DataFram
     def _builder():
         fig = go.Figure()
         if combined.empty:
-            return apply_dashboard_layout(fig, "Electricity Consumption: Supplier, Sharing, Total")
+            return apply_dashboard_layout(fig, "Billed electricity and household benchmarks")
         fig.add_trace(
             go.Scatter(
                 x=combined["period_end"],
@@ -476,12 +488,13 @@ def build_combined_electricity_consumption_figure(electricity_bills: pd.DataFram
                     y=[annual_value / 12.0] * len(combined),
                     mode="lines",
                     name=label,
-                    line={"color": color, "dash": "dash", "width": 1.8},
+                    line={"color": color, "dash": "dash", "width": 1},
+                    opacity=0.25,
                 )
             )
         fig.update_xaxes(title_text="Billing month")
         fig.update_yaxes(title_text="kWh")
-        return apply_dashboard_layout(fig, "Electricity Consumption: Supplier, Sharing, Total")
+        return apply_dashboard_layout(fig, "Billed electricity and household benchmarks")
 
     return _figure_from_cache(cache_key, _builder)
 
@@ -501,11 +514,11 @@ def build_combined_electricity_unit_price_figure(electricity_bills: pd.DataFrame
     def _builder():
         fig = go.Figure()
         if combined.empty:
-            return apply_dashboard_layout(fig, "Electricity Tariff EUR/kWh: Supplier, Sharing, Weighted")
+            return apply_dashboard_layout(fig, "Electricity energy rates before fees and tax")
         for column, label, color, width in [
-            ("supplier_energy_tariff_eur_per_kwh", "Supplier", "#1f3a93", 3),
-            ("sharing_tariff_eur_per_kwh", "Shared", "#2b9348", 3),
-            ("weighted_energy_tariff_eur_per_kwh", "Weighted energy tariff", "#d62828", 4),
+            ("supplier_energy_tariff_eur_per_kwh", "Supplier energy", "#1f3a93", 3),
+            ("sharing_tariff_eur_per_kwh", "Shared energy", "#2b9348", 3),
+            ("weighted_energy_tariff_eur_per_kwh", "Weighted average", "#d62828", 4),
         ]:
             fig.add_trace(
                 go.Scatter(
@@ -519,7 +532,7 @@ def build_combined_electricity_unit_price_figure(electricity_bills: pd.DataFrame
             )
         fig.update_xaxes(title_text="Billing month")
         fig.update_yaxes(title_text="EUR/kWh")
-        return apply_dashboard_layout(fig, "Electricity Tariff EUR/kWh: Supplier, Sharing, Weighted")
+        return apply_dashboard_layout(fig, "Electricity energy rates before fees and tax")
 
     return _figure_from_cache(cache_key, _builder)
 
@@ -532,7 +545,7 @@ def build_combined_electricity_all_in_figure(electricity_bills: pd.DataFrame, sh
     def _builder():
         fig = go.Figure()
         if combined.empty:
-            return apply_dashboard_layout(fig, "Electricity All-in Cost EUR/kWh")
+            return apply_dashboard_layout(fig, "Electricity all-in invoice cost")
         for column, label, color, width in [
             ("supplier_all_in_eur_per_kwh", "Supplier invoice", "#1f3a93", 3),
             ("sharing_all_in_eur_per_kwh", "Sharing invoice", "#2b9348", 3),
@@ -550,7 +563,7 @@ def build_combined_electricity_all_in_figure(electricity_bills: pd.DataFrame, sh
             )
         fig.update_xaxes(title_text="Billing month")
         fig.update_yaxes(title_text="EUR/kWh")
-        return apply_dashboard_layout(fig, "Electricity All-in Cost EUR/kWh")
+        return apply_dashboard_layout(fig, "Electricity all-in invoice cost")
 
     return _figure_from_cache(cache_key, _builder)
 
@@ -698,6 +711,8 @@ def _prepare_sharing_bills_frame(dataframe: pd.DataFrame) -> pd.DataFrame:
     for column in ("timestamp", "invoice_date", "due_date", "period_start", "period_end"):
         if column in frame.columns:
             frame[column] = pd.to_datetime(frame[column], errors="coerce")
+    if "period_end" not in frame:
+        frame["period_end"] = frame.get("timestamp", pd.NaT)
     numeric_columns = [
         "shared_consumption_kwh",
         "energy_amount_eur",
@@ -710,6 +725,8 @@ def _prepare_sharing_bills_frame(dataframe: pd.DataFrame) -> pd.DataFrame:
     for column in numeric_columns:
         if column in frame.columns:
             frame[column] = pd.to_numeric(frame[column], errors="coerce")
+        else:
+            frame[column] = np.nan
     return frame.sort_values("period_end").reset_index(drop=True)
 
 

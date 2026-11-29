@@ -25,9 +25,11 @@ python3.14 -m venv .venv
 
 Open **Open my dashboard** on the [project site](https://alessandrotugnetti.github.io/personal-hq/) or bookmark the [local dashboard](http://127.0.0.1:8501/). It works on the computer where the app runs. The public page has no connection to your private data.
 
-Under **Utilities**, choose Electricity or Gas, then switch between **Consumption** and **Bills**. Click **Day**, **Month**, or **Year** to open the corresponding chart. The charts group consumption by hour, day, or month respectively. A red up arrow means higher consumption and a green down arrow means lower consumption.
+Under **Utilities**, choose **Electricity** or **Gas** to see contract identifiers, meter readings and the full bill history together. Click **Day**, **Month**, or **Year** to open its chart. Electricity also shows recorded power against 3 kW. **Refresh readings** shows the current stage of the local import.
 
-Totals are based on recorded intervals through the latest meter reading, shown in the configured time zone (Europe/Luxembourg by default). Comparisons use the same calendar cutoff last year. February 29 has no prior-year daily match when the prior year was a common year. A missing or zero baseline has no percentage. The cards flag differences in reading coverage. Gas uses kWh where available at the latest reading, otherwise it uses measured volume in a single unit for both years.
+The card total includes all readings through the latest local meter timestamp. The year-over-year percentage and paired chart use only local calendar intervals measured in both years. Unpaired intervals such as February 29 are excluded from the comparison. A missing or zero baseline has no percentage. Gas uses kWh where available at the latest reading, otherwise it uses one measured volume unit.
+
+Each card ranks up to three historical consumption peaks. The day card compares hours on the same weekday and in the same calendar month. The month card compares dates within that month across years. The year card ranks months by average daily usage. The rankings use well-covered periods and give measurements from two years earlier half the weight.
 
 The dashboard uses styles from [Gentelella v4.2.2](https://github.com/ColorlibHQ/gentelella/tree/v4.2.2) and interactive [Apache ECharts](https://echarts.apache.org/) charts. The browser loads the chart bundle from the local app when needed. To rebuild the bundled chart assets, run `npm --prefix assets/echarts ci` and `npm --prefix assets/echarts run build`.
 
@@ -42,8 +44,10 @@ Use a private browser profile in your operating system account. If you need to r
 | Module | Setup |
 | --- | --- |
 | Leneda | In `.env`, set `LENEDA_API_KEY`, `LENEDA_ENERGY_ID`, and the metering point for electricity and/or gas. Set `LENEDA_COMPANY_ID` when needed. The example lists the default time zone, start date, and gas OBIS codes. Restart the dashboard and click **Refresh readings**. |
-| Invoices | Open **Bills** and select an electricity, energy-sharing, or gas PDF. The parsers cover specific text-based invoice layouts. A scanned invoice may need OCR and a different layout may need a new parser. |
+| Invoices | Open the corresponding meter under **Utilities** and select a PDF invoice. The parsers cover specific text-based invoice layouts. A scanned invoice may need OCR and a different layout may need a new parser. |
 | Vehicle | Open **Vehicle** to log refueling and maintenance or update task completion. Import an existing profile, history, or plan using the CSV importer below. |
+
+Vehicle tasks display their effective due month and odometer when known. The dashboard estimates when mileage thresholds will be reached from up to six recent fueling dates. Calendar-only deadlines keep their original dates. Tasks governed by both triggers use whichever comes first. Checking a task records its completion in the local ledger. Vehicle purchase amounts are excluded from maintenance and running costs.
 
 ### Import existing records
 

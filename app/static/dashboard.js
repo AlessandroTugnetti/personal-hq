@@ -1,11 +1,6 @@
 "use strict";
 
 const byId = (id) => document.getElementById(id);
-const defaults = {
-  energy: {kind: "electricity"},
-  bills: {kind: "electricity"},
-  vehicle: {view: "overview"},
-};
 let current;
 let activeParams;
 let viewRequest;
@@ -16,7 +11,7 @@ let ownerKey;
 const ownerStorage = "utilities.owner";
 const narrowLayout = window.matchMedia("(max-width: 51rem)");
 const navigation = byId("sidebar-toggle");
-const range = byId("date-range");
+
 
 function element(tag, label, className) {
   const node = document.createElement(tag);
@@ -81,54 +76,44 @@ function showTiles(container, tiles) {
   for (const [label, value] of Object.entries(tiles)) {
     const tile = element("article", undefined, "card stat");
     const info = element("div", undefined, "stat-content");
-    info.append(element("span", label, "stat-label"), element("strong", value, "stat-value"));
+    info.append(element("span", label, "stat-label"), element("strong", value.value, "stat-value"));
+    if (value.detail) info.append(element("span", `Read ${value.detail}`, "stat-detail"));
     tile.append(info);
     container.append(tile);
   }
 }
 
-function showDateRange(params) {
-  range.hidden = current !== "bills";
-  byId("range-start").value = params.get("start") ?? "";
-  byId("range-end").value = params.get("end") ?? "";
-  byId("range-error").hidden = true;
-}
-
-range.onchange = () => {
-  const start = byId("range-start").value;
-  const end = byId("range-end").value;
-  const error = byId("range-error");
-  error.hidden = !(start && end && start > end);
-  error.textContent = error.hidden ? "" : "Through must be on or after From.";
-  if (!error.hidden) return;
-  const next = new URLSearchParams(activeParams);
-  for (const [key, value] of [["start", start], ["end", end]]) {
-    if (value) next.set(key, value);
-    else next.delete(key);
-  }
-  openView(current, next);
-};
-range.onsubmit = (event) => event.preventDefault();
-
 const utilityTabs = byId("utility-tabs");
 for (const tab of utilityTabs.querySelectorAll("button")) {
   tab.onclick = () => {
-    if (tab.dataset.view !== current) openView(tab.dataset.view, new URLSearchParams({kind: activeParams.get("kind")}));
+    if (tab.dataset.kind !== activeParams.get("kind")) openView("utilities", {kind: tab.dataset.kind});
   };
 }
 
-function selectControls(params) {
-  const vehicle = current === "vehicle";
-  const name = vehicle ? "view" : "kind";
-  const choices = vehicle ? {overview: "Overview", fueling: "Fueling", maintenance: "Maintenance", tasks: "Tasks"}
-    : {electricity: "Electricity", gas: "Gas"};
-  const control = field(name, vehicle ? "View" : "Meter", choices, params.get(name));
-  control.querySelector("select").onchange = (event) => {
-    const next = new URLSearchParams(activeParams);
-    next.set(name, event.target.value);
-    openView(current, next);
-  };
+function selectVehicleView(params) {
+  const control = field("view", "View", {overview: "Overview", tasks: "Tasks"}, params.get("view"));
+  control.querySelector("select").onchange = (event) => openView("vehicle", {view: event.target.value});
   return control;
+}
+
+function showContracts(contracts, output) {
+  if (!contracts.length) return;
+  const strip = element("section", undefined, "contract-strip");
+  strip.setAttribute("aria-label", "Contract references");
+  for (const {label, provider, identifiers} of contracts) {
+    const contract = element("div", undefined, "contract");
+    contract.append(element("strong", label));
+    if (provider) contract.append(element("span", provider, "contract-provider"));
+    const list = element("dl");
+    for (const [name, value] of identifiers) {
+      const item = element("div");
+      item.append(element("dt", name), element("dd", value));
+      list.append(item);
+    }
+    if (identifiers.length) contract.append(list);
+    strip.append(contract);
+  }
+  output.append(strip);
 }
 
 async function showConsumption(data, output, cancelled) {
@@ -145,9 +130,12 @@ async function showConsumption(data, output, cancelled) {
     selectedPeriod = period?.period;
     for (const tile of buttons) tile.setAttribute("aria-expanded", String(tile.dataset.period === selectedPeriod));
     chart.hidden = !period;
-    chart.toggleAttribute("aria-busy", Boolean(period));
+    chart.setAttribute("aria-busy", String(Boolean(period)));
     try {
-      await renderDashboardCharts(chart, period ? [period.chart] : [], () => cancelled() || selectedPeriod !== period?.period);
+      const stale = () => cancelled() || selectedPeriod !== period?.period;
+      const figures = period ? [period.chart, period.exceedance].filter(Boolean) : [];
+      await renderDashboardCharts(chart, figures, stale);
+      if (!stale() && period?.exceedance_message) chart.append(element("p", period.exceedance_message, "muted"));
     } catch {
       if (!cancelled()) note("The consumption chart could not load.", true);
     } finally {
@@ -179,8 +167,26 @@ async function showConsumption(data, output, cancelled) {
       delta.setAttribute("aria-label", `${direction === "flat" ? "No change" : direction + " " + magnitude}`);
       comparison.append(delta, document.createTextNode(" vs last year"));
     }
-    if (period.coverage_differs) comparison.append(element("span", "Reading coverage differs", "coverage-note"));
-    tile.append(label, total, comparison);
+    if (period.matched_subset && period.change != null) {
+      comparison.append(element("span", " · matched readings"));
+    }
+    const peaks = element("span", undefined, "consumption-peaks");
+    const historyLabel = {
+      day: "Peak hours · same weekday and month",
+      month: "Peak days · same calendar month",
+      year: "Peak months · average per day",
+    };
+    peaks.append(element("span", historyLabel[period.period], "consumption-peaks-title"));
+    if (period.historical_peaks.length) {
+      for (const peak of period.historical_peaks) {
+        const row = element("span", undefined, "consumption-peak");
+        row.append(element("strong", peak.label), element("span", `${amountFormat.format(peak.average)} ${data.unit}`));
+        peaks.append(row);
+      }
+    } else {
+      peaks.append(element("span", "Insufficient historical readings"));
+    }
+    tile.append(label, total, comparison, peaks);
     tile.onclick = () => select(selectedPeriod === period.period ? undefined : period);
     tiles.append(tile);
     buttons.push(tile);
@@ -241,41 +247,37 @@ function downloads(entries) {
   return list;
 }
 
-function actions(params) {
-  if (current === "energy") return [downloads({[params.get("kind")]: "Export readings"})];
-  if (current === "bills") {
-    const uploader = actionForm("Import a PDF invoice", [
-      field("type", "Invoice type", {electricity: "Electricity supplier", sharing: "Energy sharing",
-        gas: "Gas, auto-detect", "gas-settlement": "Gas annual settlement", "gas-advance": "Gas monthly advance"}, params.get("kind")),
-      field("invoice", "PDF file", "file", "", true),
-    ], (data) => {
-      const file = data.get("invoice");
-      return submitAction(data.get("type"), file, "application/pdf", file.name);
-    });
-    return [uploader, downloads({"electricity-invoices": "Export supplier bills", "sharing-invoices": "Export sharing bills",
-      "gas-invoices": "Export gas bills", "gas-tariffs": "Export gas tariffs"})];
-  }
-  if (current === "vehicle") {
-    const entries = [downloads({vehicle: "Export vehicle ledger"})];
-    const view = params.get("view");
-    const today = new Date().toLocaleDateString("sv-SE");
-    const recordFields = () => [field("date", "Date", "date", today, true), field("odometer_km", "Odometer (km)", "number", "", true)];
-    const form = (title, key, fields) => actionForm(title, fields,
-      (data) => submitAction(key, JSON.stringify(Object.fromEntries(data))));
-    if (view === "fueling" || view === "overview") {
-      entries.unshift(form("Log fueling", "fueling", [...recordFields(),
-        field("liters", "Litres", "number", "", true), field("total_cost", "Total (€)", "number", "", true),
-        field("station_brand", "Station", "text"), field("notes", "Notes", "text")]));
-    }
-    if (view === "maintenance" || view === "overview") {
-      entries.unshift(form("Log maintenance", "maintenance", [...recordFields(),
-        field("subtype", "Service", "text", "", true), field("vendor_name", "Vendor", "text"),
-        field("labor_cost", "Labour (€)", "number"), field("parts_cost", "Parts (€)", "number"), field("total_cost", "Total (€)", "number"),
-        field("document_ref", "Reference", "text"), field("notes", "Notes", "text")]));
-    }
-    return entries;
-  }
-  return [];
+function billActions(kind) {
+  const electricity = kind === "electricity";
+  const choices = electricity ? {electricity: "Electricity supplier", sharing: "Energy sharing"}
+    : {gas: "Gas, auto-detect", "gas-settlement": "Gas annual settlement", "gas-advance": "Gas monthly advance"};
+  const uploader = actionForm("Import a PDF invoice", [
+    field("type", "Invoice type", choices, kind),
+    field("invoice", "PDF file", "file", "", true),
+  ], (data) => {
+    const file = data.get("invoice");
+    return submitAction(data.get("type"), file, "application/pdf", file.name);
+  });
+  const exports = electricity ? {"electricity-invoices": "Export supplier bills", "sharing-invoices": "Export sharing bills"}
+    : {"gas-invoices": "Export gas bills", "gas-tariffs": "Export gas tariffs"};
+  return [uploader, downloads({...exports, [kind]: "Export readings"})];
+}
+
+function vehicleActions(view) {
+  const entries = [downloads({vehicle: "Export vehicle ledger"})];
+  if (view !== "overview") return entries;
+  const today = new Date().toLocaleDateString("sv-SE");
+  const recordFields = () => [field("date", "Date", "date", today, true), field("odometer_km", "Odometer (km)", "number", "", true)];
+  const form = (title, key, fields) => actionForm(title, fields,
+    (data) => submitAction(key, JSON.stringify(Object.fromEntries(data))));
+  entries.unshift(form("Log fueling", "fueling", [...recordFields(),
+    field("liters", "Litres", "number", "", true), field("total_cost", "Total (€)", "number", "", true),
+    field("station_brand", "Station", "text"), field("notes", "Notes", "text")]));
+  entries.unshift(form("Log maintenance", "maintenance", [...recordFields(),
+    field("subtype", "Service", "text", "", true), field("vendor_name", "Vendor", "text"),
+    field("labor_cost", "Labour (€)", "number"), field("parts_cost", "Parts (€)", "number"), field("total_cost", "Total (€)", "number"),
+    field("document_ref", "Reference", "text"), field("notes", "Notes", "text")]));
+  return entries;
 }
 
 function showTable({title, rows, total}, root) {
@@ -302,27 +304,41 @@ function showTable({title, rows, total}, root) {
 }
 
 function showTasks(tasks, root) {
-  const panel = element("div", undefined, "card panel");
+  const panel = element("section", undefined, "card panel");
   panel.append(element("h2", "Vehicle tasks"));
-  if (!tasks.length) panel.append(element("p", "No tasks in the vehicle ledger.", "muted"));
+  if (!tasks.length) panel.append(element("p", "No open tasks.", "muted"));
+  const list = element("ul", undefined, "task-list");
   for (const task of tasks) {
-    const row = element("div", undefined, "task");
-    const info = element("div");
-    info.append(element("strong", task.task_name), element("p", [task.status, task.due_date?.slice(0, 10), task.Notes].filter(Boolean).join(" · "), "muted"));
-    const toggle = button(task.completed ? "Reopen" : "Complete", async () => {
-      toggle.disabled = true;
+    const item = element("li");
+    const row = element("label", undefined, `task${task.overdue ? " overdue" : ""}`);
+    const check = element("input");
+    check.type = "checkbox";
+    check.setAttribute("aria-label", `Complete ${task.task_name}`);
+    const info = element("div", undefined, "task-info");
+    const details = [task.due_date ? monthLabel(task.due_date) : "Date pending"];
+    if (task.odometer_km != null) details.push(`${amountFormat.format(task.odometer_km)} km`);
+    if (task.overdue) details.push("Overdue");
+    info.append(element("strong", task.task_name), element("span", details.join(" · ")));
+    check.onchange = async () => {
+      check.disabled = true;
       try {
-        await submitAction("tasks", JSON.stringify({record_type: task.record_type, record_id: String(task.record_id), completed: !task.completed}));
-        note("Task updated.");
-        await display();
+        await submitAction("tasks", JSON.stringify({record_type: task.record_type, record_id: task.record_id, completed: true}));
+        note(`Completed ${task.task_name}.`);
+        const next = item.nextElementSibling ?? item.previousElementSibling;
+        item.remove();
+        next?.querySelector("input").focus();
+        if (!list.children.length) panel.append(element("p", "No open tasks.", "muted"));
       } catch (error) {
+        check.checked = false;
+        check.disabled = false;
         note(error.message, true);
-        toggle.disabled = false;
       }
-    });
-    row.append(info, toggle);
-    panel.append(row);
+    };
+    row.append(check, info);
+    item.append(row);
+    list.append(item);
   }
+  panel.append(list);
   root.append(panel);
 }
 
@@ -330,14 +346,15 @@ async function display() {
   const requestId = ++sequence;
   const [section, query] = location.hash.slice(1).split("?");
   const params = new URLSearchParams(query);
-  const next = section === "vehicle" ? "vehicle" : section === "bills" || params.get("view") === "bills" ? "bills" : "energy";
-  if (next !== current || params.get("kind") !== activeParams?.get("kind") && params.has("kind")) selectedPeriod = undefined;
+  const next = section === "vehicle" ? "vehicle" : "utilities";
+  const vehicle = next === "vehicle";
+  if (vehicle) params.set("view", params.get("view") === "tasks" ? "tasks" : "overview");
+  else params.set("kind", params.get("kind") === "gas" ? "gas" : "electricity");
+  if (next !== current || params.get("kind") !== activeParams?.get("kind")) selectedPeriod = undefined;
   current = next;
-  for (const [key, value] of Object.entries(defaults[current])) if (!params.has(key)) params.set(key, value);
   activeParams = params;
   viewRequest?.abort();
   viewRequest = new AbortController();
-  const vehicle = current === "vehicle";
   for (const link of byId("dashboard-bar").querySelectorAll("nav a")) {
     const active = link.hash === (vehicle ? "#vehicle" : "#utilities");
     link.classList.toggle("active", active);
@@ -347,16 +364,18 @@ async function display() {
   const title = vehicle ? "Vehicle" : "Utilities";
   byId("page-title").textContent = title;
   byId("breadcrumb-section").textContent = title;
-  byId("sync").hidden = current !== "energy";
+  byId("sync").hidden = vehicle;
+  byId("refresh-progress").hidden = vehicle || !byId("sync").disabled;
   utilityTabs.hidden = vehicle;
-  for (const tab of utilityTabs.querySelectorAll("button")) tab.setAttribute("aria-pressed", String(tab.dataset.view === current));
-  const key = [current, params.get("kind"), params.get("view")].join("/");
+  for (const tab of utilityTabs.querySelectorAll("button")) {
+    tab.setAttribute("aria-pressed", String(tab.dataset.kind === params.get("kind")));
+  }
+  const key = [current, vehicle && params.get("view")].join("/");
   if (key !== controlKey) {
     controlKey = key;
-    byId("controls").replaceChildren(selectControls(params));
-    byId("actions").replaceChildren(...actions(params));
+    byId("controls").replaceChildren(...(vehicle ? [selectVehicleView(params)] : []));
+    byId("actions").replaceChildren(...(vehicle ? vehicleActions(params.get("view")) : []));
   }
-  showDateRange(params);
   const output = byId("output");
   clearDashboardCharts(output);
   output.setAttribute("aria-busy", "true");
@@ -365,9 +384,21 @@ async function display() {
   try {
     const data = await api(`/api/view/${current}?${params}`, {signal: viewRequest.signal});
     if (cancelled()) return;
-    if (data.message) output.append(element("p", data.message, "card panel"));
-    if (current === "energy" && data.periods.length) await showConsumption(data, output, cancelled);
-    if (cancelled()) return;
+    let history = output;
+    if (!vehicle) {
+      showContracts(data.contracts, output);
+      if (data.consumption.periods.length) await showConsumption(data.consumption, output, cancelled);
+      else output.append(element("p", data.consumption.message, "card panel"));
+      if (cancelled()) return;
+      history = element("section", undefined, "bill-history");
+      const header = element("div", undefined, "bill-header");
+      const tools = element("div", undefined, "bill-actions");
+      tools.append(...billActions(params.get("kind")));
+      header.append(element("h2", "Bills"), tools);
+      history.append(header);
+      output.append(history);
+    }
+    if (data.message) history.append(element("p", data.message, "card panel"));
     if (data.metrics) {
       const tiles = element("div", undefined, "tiles");
       showTiles(tiles, data.metrics);
@@ -376,7 +407,7 @@ async function display() {
     const figures = (data.figures ?? []).filter((figure) => figure.series.length);
     if (figures.length) {
       const grid = element("div", undefined, "charts-grid");
-      output.append(grid);
+      history.append(grid);
       await renderDashboardCharts(grid, figures, cancelled);
     }
     if (cancelled()) return;
@@ -392,10 +423,7 @@ async function display() {
 
 function openView(section, params) {
   note("");
-  const next = new URLSearchParams(params);
-  if (section === "bills") next.set("view", "bills");
-  if (section === "energy") next.delete("view");
-  const target = `#${section === "vehicle" ? "vehicle" : "utilities"}?${next}`;
+  const target = `#${section}?${new URLSearchParams(params)}`;
   if (location.hash === target) display();
   else location.hash = target;
 }
@@ -429,16 +457,42 @@ window.addEventListener("keydown", (event) => {
 });
 
 byId("sync").onclick = async () => {
-  byId("sync").disabled = true;
-  note("Refreshing readings…");
+  const sync = byId("sync");
+  const bar = byId("refresh-bar");
+  const label = byId("refresh-label");
+  const panel = byId("refresh-progress");
+  sync.disabled = true;
+  panel.hidden = false;
+  bar.value = 0;
+  label.textContent = "Preparing to refresh";
+  note("");
+  let active = true;
+  let timer;
+  async function updateProgress() {
+    try {
+      const progress = await api("/api/refresh");
+      if (active && progress.running) {
+        bar.max = progress.total;
+        bar.value = progress.completed;
+        label.textContent = progress.label;
+      }
+    } finally {
+      if (active) timer = setTimeout(() => updateProgress().catch(() => {}), 350);
+    }
+  }
+  timer = setTimeout(() => updateProgress().catch(() => {}), 150);
   try {
     await submitAction("refresh", "{}");
-    note("Refresh complete.");
-    await display();
+    bar.value = bar.max;
+    label.textContent = "Readings refreshed";
+    if (current === "utilities") await display();
   } catch (error) {
+    label.textContent = "Refresh failed";
     note(error.message, true);
   } finally {
-    byId("sync").disabled = false;
+    active = false;
+    clearTimeout(timer);
+    sync.disabled = false;
   }
 };
 

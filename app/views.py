@@ -1,7 +1,6 @@
 """Private dashboard views built from the existing canonical datasets."""
 from __future__ import annotations
 
-from datetime import date
 import json
 
 import pandas as pd
@@ -28,19 +27,6 @@ def energy_kind(value):
     return value
 
 
-def date_window(query, values):
-    start = pd.Timestamp(date.fromisoformat(query["start"])) if query.get("start") else None
-    end = pd.Timestamp(date.fromisoformat(query["end"])) if query.get("end") else None
-    if start is None:
-        first = values.min().normalize()
-        start = min(first, end) if end is not None else first
-    if end is None:
-        end = max(values.max().normalize(), start)
-    if end < start:
-        raise ValueError("The end date must follow the start date.")
-    return start, end + pd.Timedelta(days=1) - pd.Timedelta(microseconds=1)
-
-
 def status():
     settings = load_settings()
     meters = {}
@@ -60,11 +46,6 @@ def energy(query):
     return {**consumption.summarize(load_energy_data(kind), kind), "timezone": load_settings().timezone}
 
 
-def contract_table(frame, kind):
-    details = latest_contract_details(frame, kind)
-    return table(f"{kind.title()} contract", pd.DataFrame(details["fields"], columns=["Field", "Value"]))
-
-
 def bill_frames(kind):
     if kind == "electricity":
         return {"Supplier invoices": load_electricity_bills_data(),
@@ -72,84 +53,99 @@ def bill_frames(kind):
     return {"Gas invoices": load_gas_bills_data(), "Gas tariff history": load_gas_advance_history()}
 
 
+def described(figure, glossary):
+    figure.update_layout(meta={"glossary": glossary})
+    return figure
+
+
+def bill_charts(frames, *specs):
+    return [described(builder(*frames), glossary) for builder, glossary in specs]
+
+
+def contract_summary(frame, kind, label):
+    details = latest_contract_details(frame, kind)
+    fields = dict(details["fields"])
+    identifiers = [(name, fields[name]) for name in (
+        "Contract number", "Customer account", "Customer number", "POD",
+        "Installation number", "Meter number",
+    ) if name in fields][:2]
+    if kind == "sharing" and not identifiers and details["invoice"]:
+        identifiers = [("Latest invoice", details["invoice"])]
+    if not identifiers and "Provider" not in fields:
+        return None
+    return {"label": label, "provider": fields.get("Provider"), "identifiers": identifiers}
+
+
 def bills(query):
     kind = energy_kind(query.get("kind", "electricity"))
     frames = bill_frames(kind)
-    result = {"figures": [], "tables": []}
     if kind == "electricity":
         supplier, sharing = frames.values()
-        if supplier.empty and sharing.empty:
-            return {**result, "message": "No electricity invoices yet."}
-        all_dates = pd.concat([frame.period_end for frame in (supplier, sharing) if not frame.empty])
-        start, end = date_window(query, all_dates)
+        contracts = [contract_summary(supplier, kind, "Electricity supplier"),
+                     contract_summary(sharing, "sharing", "Energy sharing")]
+        figures = bill_charts((supplier, sharing),
+            (plots.build_combined_electricity_bill_figure, "Supplier and sharing are the invoiced amounts. Total adds both bills for the month."),
+            (plots.build_combined_electricity_consumption_figure, "Supplier and shared kWh are the billed portions. Total adds both. Dashed lines show annual household benchmarks divided by 12."),
+            (plots.build_combined_electricity_bill_vs_consumption_figure, "Bars show invoiced amounts in EUR. The line shows total billed consumption in kWh on the right axis."),
+            (plots.build_combined_electricity_unit_price_figure, "Supplier and sharing show the energy charge per kWh before tax and fees. The weighted average gives each rate a share based on billed kWh."),
+            (plots.build_combined_electricity_all_in_figure, "Invoice amount divided by billed kWh. Includes taxes, fees and adjustments. The combined line uses both invoices."),
+        ) if not (supplier.empty and sharing.empty) else []
         if not supplier.empty:
-            supplier = supplier.loc[supplier.period_end.between(start, end)]
+            figures += bill_charts((supplier,),
+                (plots.build_bills_decomposition_figure, "Breakdown of supplier charges, including energy, network, metering, taxes and credits."),
+                (plots.build_exceedance_unit_price_plot, "Price charged per kWh of billed electricity above the 3 kW threshold. Observed prices come from invoices. Schedule prices fill gaps where an invoice has no observed rate."),
+                (plots.build_bills_share_figure, "Each series shows a supplier charge as a percentage of the invoice amount."),
+                (plots.build_bills_energy_network_tax_share_figure, "Share of the invoice attributable to energy, network charges and tax."),
+            )
         if not sharing.empty:
-            sharing = sharing.loc[sharing.period_end.between(start, end)]
-        result["tables"] = [
-            table("Monthly costs", plots.build_combined_electricity_bill_table(supplier, sharing)),
-            table("Monthly consumption", plots.build_combined_electricity_consumption_table(supplier, sharing)),
-            table("Unit price", plots.build_combined_electricity_unit_price_table(supplier, sharing)),
-            table("All-in unit price", plots.build_combined_electricity_all_in_table(supplier, sharing)),
-            table("Supplier reconciliation", plots.build_supplier_invoice_reconciliation_table(supplier)),
-            contract_table(supplier, kind), table("Supplier invoices", supplier), table("Sharing invoices", sharing),
-        ]
-        result["figures"] = [builder(supplier, sharing) for builder in (
-            plots.build_combined_electricity_bill_figure, plots.build_combined_electricity_consumption_figure,
-            plots.build_combined_electricity_bill_vs_consumption_figure, plots.build_combined_electricity_unit_price_figure,
-            plots.build_combined_electricity_all_in_figure)]
-        if not supplier.empty:
-            result["figures"] += [builder(supplier) for builder in (
-                plots.build_bills_decomposition_figure, plots.build_exceedance_unit_price_plot,
-                plots.build_bills_share_figure, plots.build_bills_energy_network_tax_share_figure,
-                plots.build_bills_missingness_figure)]
-        if not sharing.empty:
-            result["figures"] += [builder(sharing) for builder in (
-                plots.build_sharing_bill_decomposition, plots.build_sharing_unit_price_plot, plots.build_sharing_savings_plot)]
+            figures += bill_charts((sharing,),
+                (plots.build_sharing_bill_decomposition, "Shared energy is the energy charge. Service fee is the fee for arranging the sharing."),
+                (plots.build_sharing_unit_price_plot, "Energy and service rates are divided by shared kWh. All-in includes the entire sharing invoice."),
+                (plots.build_sharing_savings_plot, "Estimated supplier energy charge for the same shared kWh, compared with the sharing invoice. Margin is the difference."),
+            )
     else:
-        invoices, tariffs = frames.values()
+        invoices, _ = frames.values()
+        contracts = [contract_summary(invoices, kind, "Gas supply")]
+        figures = []
         if not invoices.empty:
-            start, end = date_window(query, invoices.period_end)
-            invoices = invoices.loc[invoices.period_end.between(start, end)]
             annual = invoices.loc[invoices.invoice_kind.eq("annual_settlement")]
             monthly = invoices.loc[invoices.invoice_kind.eq("monthly_advance")]
-            for frame, field, title, unit in (
-                (annual, "gaz_ttc", "Annual gas settlement", "EUR"),
-                (annual, "avances_facturees_ttc", "Annual advances credited", "EUR"),
-                (annual, "total_consumption_m3", "Annual gas consumption", "m³"),
-                (monthly, "monthly_advance_ttc", "Monthly gas advances", "EUR"),
+            for frame, field, title, unit, glossary in (
+                (annual, "gaz_ttc", "Annual gas settlement", "EUR", "Gas charge including tax for the annual billing period."),
+                (annual, "avances_facturees_ttc", "Annual advances credited", "EUR", "Advance payments credited on the annual settlement."),
+                (annual, "total_consumption_m3", "Annual gas consumption", "m³", "Gas volume in cubic metres billed for the annual period."),
+                (monthly, "monthly_advance_ttc", "Monthly gas advances", "EUR", "Estimated instalments billed before the annual reconciliation."),
             ):
                 if field in frame and not frame.empty:
-                    result["figures"].append(plots.build_bills_total_figure(frame, field, title, unit, "#1f6e68"))
+                    figures.append(described(plots.build_bills_total_figure(frame, field, title, unit, "#1f6e68"), glossary))
             if not annual.empty:
-                result["figures"] += [plots.build_gas_advance_tariff_plot(annual), plots.build_gas_bills_decomposition_figure(annual)]
-            result["figures"].append(plots.build_gas_missingness_figure(invoices))
-        result["tables"] = [contract_table(invoices, kind), table("Gas invoices", invoices), table("Gas tariff history", tariffs)]
-        if invoices.empty and tariffs.empty:
-            result["message"] = "No gas invoices in this period."
-    return result
+                figures += bill_charts((annual,),
+                    (plots.build_gas_advance_tariff_plot, "Gas unit rates and recurring charges recorded on annual invoices."),
+                    (plots.build_gas_bills_decomposition_figure, "Invoice components including gas, advances and the remaining settlement."),
+                )
+    return {"figures": figures, "contracts": [contract for contract in contracts if contract],
+            "message": "" if figures else f"No {kind} invoices yet."}
+
+
+def utilities(query):
+    billing = bills(query)
+    return {"consumption": energy(query), **billing}
 
 
 def vehicle(query):
     data = load_car_data()
     mode = query.get("view", "overview")
-    if mode == "overview":
-        tyres = load_current_tyres()
-        empty = all(frame.empty for frame in (data.vehicle, data.fueling, data.maintenance, data.odometer, data.plan))
-        return {"message": "No vehicle records yet." if empty else "",
-                "metrics": dict(car._car_kpis(data)), "figures": [car._odometer_figure(data), car._compliance_figure(data)],
-                "tables": [table("Vehicle profile", car._vehicle_profile_frame(data)),
-                           table("Tyre details", pd.DataFrame(list(tyres.items()), columns=["Field", "Value"])),
-                           table("Upcoming actions", car._upcoming_actions_frame(data)),
-                           table("Compliance", car._compliance_table(data)), table("Record quality", car._quality_frame(data))]}
-    if mode == "fueling":
-        return {"figures": [car._fueling_figure(data)], "tables": [table("Fueling entries", car._fueling_table(data))]}
-    if mode == "maintenance":
-        return {"figures": [car._maintenance_figure(data)],
-                "tables": [table("Maintenance entries", car._maintenance_table(data)),
-                           table("Maintenance items", car._maintenance_items_frame(data))]}
     if mode == "tasks":
-        todo = car._todo_frame(data)
-        return {"figures": [car._todo_summary_figure(todo), car._planning_figure(data)],
-                "tasks": table("Vehicle tasks", todo)["rows"]}
-    raise ValueError("Choose a supported vehicle view.")
+        return {"tasks": car.vehicle_tasks(data)}
+    if mode not in {"overview", "fueling", "maintenance"}:
+        raise ValueError("Choose a supported vehicle view.")
+    tyres = load_current_tyres()
+    return {
+        "metrics": car.vehicle_metrics(data),
+        "figures": bill_charts((data,),
+            (car._odometer_figure, "Mileage recorded on the odometer. Each date shows the reading logged for that visit."),
+            (car._fueling_figure, "Bars show litres purchased. The line shows the amount paid in EUR on the right axis."),
+            (car._maintenance_figure, "Monthly sum of recorded service and repair costs since purchase."),
+        ),
+        "tables": [table("Tyre details", pd.DataFrame(list(tyres.items()), columns=["Field", "Value"]))],
+    }

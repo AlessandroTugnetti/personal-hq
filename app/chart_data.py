@@ -24,7 +24,7 @@ def chart_data(figure):
             key = (label, occurrences[label])
             occurrences[label] += 1
             values[key] = value if value is not None and math.isfinite(value) else None
-        if not values:
+        if not any(value is not None for value in values.values()):
             continue
         categories.update(dict.fromkeys(values))
         bar = trace.type == "bar"
@@ -32,6 +32,8 @@ def chart_data(figure):
             "name": trace.name or layout.title.text or "Value",
             "type": "bar" if bar else "line",
             "axis": int(trace.yaxis == "y2"),
+            "reference": not bar and trace.line.dash == "dash" and trace.opacity is not None,
+            "opacity": trace.opacity,
             "stack": (trace.offsetgroup or "total") if bar and layout.barmode in {"stack", "relative"} else None,
             "values": values,
         })
@@ -44,4 +46,4 @@ def chart_data(figure):
     axes = [layout.yaxis.title.text or ""]
     if any(item["axis"] == 1 for item in series):
         axes.append(layout.yaxis2.title.text or "")
-    return {"title": layout.title.text or "", "axes": axes, "categories": [label for label, _ in labels], "series": series}
+    return {"title": layout.title.text or "", "glossary": (layout.meta or {}).get("glossary"), "axes": axes, "categories": [label for label, _ in labels], "series": series}

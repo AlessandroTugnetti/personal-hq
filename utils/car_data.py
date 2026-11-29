@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 import json
+from math import ceil
 import re
 from pathlib import Path
 from time import perf_counter
@@ -38,8 +39,8 @@ class CarDataBundle:
     plan_items: pd.DataFrame
 
 
-_CAR_MASTER_CACHE: tuple[tuple[int, int], pd.DataFrame] | None = None
-_CAR_BUNDLE_CACHE: tuple[tuple[int, int], CarDataBundle] | None = None
+_CAR_MASTER_CACHE: tuple[tuple[int, int, str], pd.DataFrame] | None = None
+_CAR_BUNDLE_CACHE: tuple[tuple[int, int, str], CarDataBundle] | None = None
 
 C3_COMPACT_COLUMNS = [
     "record_type",
@@ -270,21 +271,28 @@ def _observed_odometer_rows(master: pd.DataFrame) -> pd.DataFrame:
     if odometer.empty:
         return odometer
     odometer["event_date"] = pd.to_datetime(odometer["event_date"], errors="coerce")
-    odometer["OdometerKM"] = pd.to_numeric(odometer["OdometerKM"], errors="coerce")
+    odometer["OdometerKM"] = pd.to_numeric(odometer.reindex(columns=["OdometerKM"])["OdometerKM"], errors="coerce")
     source_series = odometer.get("Source", pd.Series(pd.NA, index=odometer.index, dtype="string")).astype("string")
-    return odometer.loc[odometer["event_date"].notna() & odometer["OdometerKM"].notna() & ~source_series.eq("DerivedForecast")].sort_values("event_date")
+    return odometer.loc[odometer["event_date"].notna() & odometer["OdometerKM"].notna() & ~source_series.eq("DerivedForecast").fillna(False)].sort_values("event_date")
 
 
-def _odometer_rate_km_per_day(master: pd.DataFrame) -> tuple[float, pd.Timestamp | pd.NaT, float]:
-    odometer = _observed_odometer_rows(master)
-    if odometer.empty:
+def _odometer_rate_km_per_day(master: pd.DataFrame, today: pd.Timestamp) -> tuple[float, pd.Timestamp | pd.NaT, float]:
+    observed = _observed_odometer_rows(master)
+    fuel = _slice_record(master, "fueling").reindex(columns=["event_date", "OdometerKM"])
+    fuel["event_date"] = pd.to_datetime(fuel["event_date"], errors="coerce").dt.normalize()
+    fuel["OdometerKM"] = pd.to_numeric(fuel["OdometerKM"], errors="coerce")
+    fuel = fuel.loc[fuel["event_date"].le(today) & fuel["OdometerKM"].gt(0)]
+    fuel = fuel.groupby("event_date", as_index=False)["OdometerKM"].max().tail(6)
+    readings = pd.concat([observed.reindex(columns=fuel.columns), fuel], ignore_index=True).dropna()
+    readings = readings.loc[pd.to_datetime(readings["event_date"]).dt.normalize().le(today)]
+    if readings.empty:
         return 0.0, pd.NaT, 0.0
-    latest = odometer.iloc[-1]
-    first = odometer.tail(6).iloc[0]
-    elapsed_days = max((pd.Timestamp(latest["event_date"]) - pd.Timestamp(first["event_date"])).days, 1)
-    delta_km = float(latest["OdometerKM"] - first["OdometerKM"])
-    rate = delta_km / elapsed_days if delta_km > 0 else 0.0
-    return rate, pd.Timestamp(latest["event_date"]), float(latest["OdometerKM"])
+    latest = readings.sort_values(["event_date", "OdometerKM"]).iloc[-1]
+    rate = 0.0
+    if len(fuel) >= 2:
+        elapsed_days = (fuel.iloc[-1]["event_date"] - fuel.iloc[0]["event_date"]).days
+        rate = max(float(fuel.iloc[-1]["OdometerKM"] - fuel.iloc[0]["OdometerKM"]) / elapsed_days, 0.0)
+    return rate, pd.Timestamp(latest["event_date"]).normalize(), float(latest["OdometerKM"])
 
 
 def _clean_forecast_note(note: object) -> str:
@@ -310,52 +318,42 @@ def _rewrite_forecast_date_note(note: object, forecast_date: object) -> str:
     return f"ForecastDueDate={due_text}; {note_text}".strip("; ")
 
 
-def recompute_odometer_forecast(master: pd.DataFrame) -> pd.DataFrame:
+def recompute_odometer_forecast(master: pd.DataFrame, *, today=None) -> pd.DataFrame:
     master = master.copy()
     master = _ensure_column(master, "ForecastOdometerKM")
+    master["ForecastOdometerKM"] = pd.to_numeric(master["ForecastOdometerKM"], errors="coerce").astype(float)
     master = _ensure_column(master, "ForecastDueDate")
-    rate, latest_date, latest_odo = _odometer_rate_km_per_day(master)
-    plan_mask = master["record_type"].astype("string").eq("plan")
-    if not bool(plan_mask.any()) or pd.isna(latest_date):
-        return master
-    plan_rows = master.loc[plan_mask].copy()
-    plan_rows["event_date"] = pd.to_datetime(plan_rows["event_date"], errors="coerce")
-    plan_rows["TriggerOdometerKM"] = pd.to_numeric(plan_rows.get("TriggerOdometerKM"), errors="coerce")
-    plan_rows["TriggerType"] = plan_rows.get("TriggerType", pd.Series(pd.NA, index=plan_rows.index)).astype("string").str.lower()
-    forecasts = []
-    forecast_dates = []
-    notes = []
-    for _, row in plan_rows.iterrows():
-        base_date = pd.to_datetime(row.get("event_date"), errors="coerce")
-        delta_days = 0 if pd.isna(base_date) else max((pd.Timestamp(base_date) - latest_date).days, 0)
-        forecast_km = int(round(latest_odo + rate * delta_days))
-        trigger_km = row.get("TriggerOdometerKM")
-        odometer_due_date = pd.NaT
-        if pd.notna(trigger_km):
-            trigger_km_value = int(round(float(trigger_km)))
-            forecast_km = max(forecast_km, trigger_km_value)
-            if rate > 0:
-                remaining_km = max(trigger_km_value - latest_odo, 0.0)
-                days_to_trigger = int(round(remaining_km / rate))
-                odometer_due_date = (latest_date + pd.Timedelta(days=days_to_trigger)).normalize()
-        trigger_type = str(row.get("TriggerType", "")).lower()
-        if "time/odometer" in trigger_type:
-            if pd.notna(base_date) and pd.notna(odometer_due_date):
-                forecast_due_date = min(base_date.normalize(), odometer_due_date)
-            elif pd.notna(odometer_due_date):
-                forecast_due_date = odometer_due_date
-            else:
-                forecast_due_date = base_date.normalize() if pd.notna(base_date) else pd.NaT
-        elif "odometer" in trigger_type:
-            forecast_due_date = odometer_due_date if pd.notna(odometer_due_date) else (base_date.normalize() if pd.notna(base_date) else pd.NaT)
+    master["ForecastDueDate"] = pd.to_datetime(master["ForecastDueDate"], errors="coerce")
+    today = pd.Timestamp(today if today is not None else pd.Timestamp.today()).normalize()
+    rate, latest_date, latest_odo = _odometer_rate_km_per_day(master, today)
+    plan = master.loc[master["record_type"].astype("string").eq("plan")]
+    for index, row in plan.iterrows():
+        due_date = pd.to_datetime(row.get("event_date"), errors="coerce")
+        if pd.notna(due_date):
+            due_date = due_date.normalize()
+        target = pd.to_numeric(row.get("TriggerOdometerKM"), errors="coerce")
+        trigger = str(row.get("TriggerType", "")).lower()
+        mileage = pd.notna(target) and target > 0 and ("odometer" in trigger or trigger in {"", "<na>", "nan", "none"})
+        if mileage and not any(term in trigger for term in ("time", "date", "calendar")):
+            due_date = pd.NaT
+
+        mileage_due = pd.NaT
+        if mileage and pd.notna(latest_date):
+            if latest_odo >= target:
+                mileage_due = latest_date
+            elif rate > 0:
+                days = ceil((target - latest_odo) / rate)
+                if days <= min((pd.Timestamp.max.date() - latest_date.date()).days, pd.Timedelta.max.days):
+                    mileage_due = max(latest_date + pd.Timedelta(days=days), today)
+
+        if mileage and (pd.isna(due_date) or (pd.notna(mileage_due) and mileage_due <= due_date)):
+            date, km = mileage_due, target
         else:
-            forecast_due_date = base_date.normalize() if pd.notna(base_date) else odometer_due_date
-        forecasts.append(forecast_km)
-        forecast_dates.append(forecast_due_date)
-        notes.append(_clean_forecast_note(row.get("Notes", pd.NA)))
-    master.loc[plan_rows.index, "ForecastOdometerKM"] = forecasts
-    master.loc[plan_rows.index, "ForecastDueDate"] = forecast_dates
-    master.loc[plan_rows.index, "Notes"] = notes
+            date, km = due_date, float("nan")
+            if pd.notna(due_date) and pd.notna(latest_date) and due_date >= latest_date and rate > 0:
+                km = round(latest_odo + rate * (due_date - latest_date).days)
+        master.at[index, "ForecastDueDate"] = date
+        master.at[index, "ForecastOdometerKM"] = km
     return master
 
 
@@ -488,7 +486,7 @@ def load_c3_master_data() -> pd.DataFrame:
     path = settings.paths.c3_master
     if not path.exists():
         return pd.DataFrame()
-    signature = _file_signature()
+    signature = (*_file_signature(), pd.Timestamp.today().date().isoformat())
     if _CAR_MASTER_CACHE and _CAR_MASTER_CACHE[0] == signature:
         return _CAR_MASTER_CACHE[1]
     started = perf_counter()
@@ -506,7 +504,7 @@ def load_c3_master_data() -> pd.DataFrame:
 def load_car_data() -> CarDataBundle:
     global _CAR_BUNDLE_CACHE
     master = load_c3_master_data()
-    signature = master.attrs.get("data_signature", (0, 0))
+    signature = master.attrs.get("data_signature", (0, 0, ""))
     if _CAR_BUNDLE_CACHE and _CAR_BUNDLE_CACHE[0] == signature:
         return _CAR_BUNDLE_CACHE[1]
     vehicle = _slice_record(master, "vehicle")

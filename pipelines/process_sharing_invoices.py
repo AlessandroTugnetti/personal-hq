@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from io import BytesIO
+import json
 from pathlib import Path
 import re
 import sys
@@ -23,6 +24,7 @@ SHARING_BILL_COLUMNS = [
     "period_start",
     "period_end",
     "provider",
+    "account_json",
     "description",
     "shared_consumption_wh",
     "shared_consumption_kwh",
@@ -149,6 +151,17 @@ def process_sharing_invoice_pdf_bytes(file_bytes: bytes, source_name: str) -> pd
     if invoice_match:
         invoice_no = invoice_match.group(1).replace("--", "-")
 
+    account = {}
+    for key, label in (
+        ("contract_no", r"(?:Numéro|N°)[ ]+(?:de[ ]+)?contrat|Contract number"),
+        ("customer_no", r"(?:Numéro|N°)[ ]+(?:de[ ]+)?client|Customer number"),
+        ("pod", r"(?:Numéro[ ]+(?:de[ ]+)?)?POD"),
+    ):
+        match = re.search(rf"^(?:{label})(?:[ \t]*[:#][ \t]*|[ \t]+)([A-Z0-9]+(?:[-/][A-Z0-9]+)*)[ \t]*$",
+                          text, flags=re.IGNORECASE | re.MULTILINE)
+        if match:
+            account[key] = match.group(1)
+
     invoice_date = _parse_french_date((re.search(r"Date d'émission\s+([^\n]+)", text, flags=re.IGNORECASE) or [None, None])[1])
     due_date = _parse_french_date((re.search(r"Date d'échéance\s+([^\n]+)", text, flags=re.IGNORECASE) or [None, None])[1])
 
@@ -197,6 +210,7 @@ def process_sharing_invoice_pdf_bytes(file_bytes: bytes, source_name: str) -> pd
         "period_start": period_start,
         "period_end": period_end,
         "provider": "WattSwap",
+        "account_json": json.dumps(account) if account else pd.NA,
         "description": consumption_match.group(1).strip() if consumption_match else pd.NA,
         "shared_consumption_wh": shared_consumption_wh,
         "shared_consumption_kwh": shared_consumption_kwh,

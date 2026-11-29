@@ -1,11 +1,19 @@
 "use strict";
 
 let chartLibrary;
+let glossaryId = 0;
 const charts = new Map();
 const resizeCharts = new ResizeObserver((entries) => {
   for (const {target} of entries) charts.get(target)?.resize();
 });
 const amountFormat = new Intl.NumberFormat(undefined, {maximumFractionDigits: 2});
+
+const months = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+
+function monthLabel(value) {
+  const match = /^(\d{4})-(0[1-9]|1[0-2])(?:-\d{2})?(?:T.*)?$/.exec(value);
+  return match ? `${match[1]} ${months[Number(match[2]) - 1]}` : value;
+}
 
 function clearDashboardCharts(container) {
   for (const [node, chart] of charts) {
@@ -31,7 +39,22 @@ async function renderDashboardCharts(container, figures, cancelled) {
     const card = document.createElement("section");
     card.className = "card chart-card";
     const heading = document.createElement("h2");
-    heading.textContent = figure.title;
+    if (figure.glossary) {
+      const info = document.createElement("button");
+      info.className = "chart-title";
+      info.type = "button";
+      info.textContent = figure.title;
+      const help = document.createElement("span");
+      help.className = "chart-glossary";
+      help.id = `chart-glossary-${++glossaryId}`;
+      help.role = "tooltip";
+      help.textContent = figure.glossary;
+      info.setAttribute("aria-describedby", help.id);
+      info.addEventListener("keydown", (event) => {
+        if (event.key === "Escape") info.blur();
+      });
+      heading.append(info, help);
+    } else heading.textContent = figure.title;
     card.append(heading);
     const plot = document.createElement("div");
     plot.className = "plot";
@@ -53,15 +76,16 @@ async function renderDashboardCharts(container, figures, cancelled) {
       tooltip: {
         trigger: "axis", renderMode: "richText", confine: true, backgroundColor: "#182536",
         borderColor: "#35445a", textStyle: {color: "#edf2f7"},
+        axisPointer: {label: {formatter: ({value}) => monthLabel(value)}},
         valueFormatter: (value) => value == null || value === "-" ? "No reading" : amountFormat.format(value),
       },
       xAxis: {
         type: "category", data: figure.categories,
         boundaryGap: figure.series.some((series) => series.type === "bar"),
-        axisLabel: {hideOverlap: true, color: "#a9b7c8"},
+        axisLabel: {hideOverlap: true, color: "#a9b7c8", formatter: monthLabel},
         axisLine: {lineStyle: {color: "#3a4961"}},
         axisTick: {show: false},
-        axisPointer: {lineStyle: {color: "#7585a0", type: "dashed"}},
+        axisPointer: {lineStyle: {color: "#7585a0", type: "dashed"}, label: {formatter: ({value}) => monthLabel(value)}},
       },
       yAxis: figure.axes.map((axis, index) => ({
         type: "value", name: axis, nameTextStyle: {color: "#a9b7c8"},
@@ -69,12 +93,16 @@ async function renderDashboardCharts(container, figures, cancelled) {
         splitLine: {show: index === 0, lineStyle: {color: "#29384c"}},
       })),
       series: figure.series.map((series, index) => ({
+        z: series.reference ? 1 : 3,
         name: series.name, type: series.type, data: series.points,
         yAxisIndex: series.axis ?? 0, stack: series.stack ?? undefined,
         barMaxWidth: 28, itemStyle: series.type === "bar" ? {borderRadius: [3, 3, 0, 0]} : undefined,
-        showSymbol: series.points.filter((point) => point != null).length <= 31 || figure.comparison,
-        symbol: "circle", symbolSize: 5,
-        lineStyle: {width: index === 0 ? 3 : 2, type: figure.comparison && index > 0 ? "dashed" : "solid"},
+        showSymbol: false,
+        lineStyle: {
+          width: series.reference ? 1 : index === 0 ? 3 : 2,
+          type: series.reference || (figure.comparison && index > 0) ? "dashed" : "solid",
+          opacity: series.opacity ?? 1,
+        },
         areaStyle: figure.comparison && index === 0 ? {opacity: 0.12} : undefined,
       })),
     });

@@ -5,6 +5,7 @@ import json
 from app import dashboard, owner_access
 from config import paths, settings
 from pipelines.process_c3 import migrate_legacy_c3
+from pipelines import process_sharing_invoices
 from utils.car_data import load_car_data
 
 
@@ -86,22 +87,41 @@ def test_populated_energy_and_bill_views():
         "2025-01-01T12:15:00+01:00,0.3,3,leneda_gas\n", encoding="utf-8",
     )
     data.electricity_bills_master.write_text(
-        "invoice_no,period_start,period_end,total_bill_eur,consumption_kwh\n"
-        "DEMO-01,2025-01-01,2025-01-31,25,100\n", encoding="utf-8",
+        "invoice_no,period_start,period_end,total_bill_eur,consumption_kwh,account_json\n"
+        'DEMO-01,2025-01-01,2025-01-31,25,100,"{""contract_no"":""TEST-ELECTRICITY""}"\n', encoding="utf-8",
+    )
+    data.electricity_sharing_bills_master.write_text(
+        "invoice_no,period_end,shared_consumption_kwh,total_bill_eur,energy_unit_price_eur_per_kwh,provider\n"
+        "DEMO-03,2025-01-31,20,5,0.18,WattSwap\n", encoding="utf-8",
     )
     data.gas_bills_master.write_text(
-        "invoice_no,period_start,period_end,invoice_kind,gaz_ttc,total_consumption_m3\n"
-        "DEMO-02,2025-01-01,2025-01-31,annual_settlement,50,25\n", encoding="utf-8",
+        "invoice_no,period_start,period_end,invoice_kind,gaz_ttc,total_consumption_m3,contract_no\n"
+        "DEMO-02,2025-01-01,2025-01-31,annual_settlement,50,25,TEST-GAS\n", encoding="utf-8",
     )
     app = dashboard.create_app(key=EXAMPLE)
     for kind in ("electricity", "gas"):
         status, body = request(app, "/api/view/energy", query=f"kind={kind}")
         assert status == 200, (kind, body)
         assert [card["period"] for card in json.loads(body)["periods"]] == ["day", "month", "year"]
-        status, body = request(app, "/api/view/bills", query=f"kind={kind}")
+        status, body = request(app, "/api/view/utilities", query=f"kind={kind}")
         assert status == 200, (kind, body)
-        assert any(figure["series"] for figure in json.loads(body)["figures"])
-        assert b"DEMO-" in body
+        view = json.loads(body)
+        assert len(view["consumption"]["periods"]) == 3
+        assert any(figure["series"] and figure["glossary"] for figure in view["figures"])
+        assert ["Contract number", f"TEST-{kind.upper()}"] in view["contracts"][0]["identifiers"]
+        if kind == "electricity":
+            assert ["Latest invoice", "DEMO-03"] in view["contracts"][1]["identifiers"]
+            assert any(figure["title"] == "Shared Electricity Unit Price" and figure["series"]
+                       for figure in view["figures"])
+
+
+def test_sharing_invoice_preserves_contract_identifiers(monkeypatch):
+    monkeypatch.setattr(process_sharing_invoices, "_extract_pdf_text", lambda _: (
+        "WattSwap énergie partagée\nNuméro de facture DEMO-03\n"
+        "Numéro de contrat:0003\nCustomer number # DEMO-07\n"
+    ))
+    rows = process_sharing_invoices.process_sharing_invoice_pdf_bytes(b"", "demo.pdf")
+    assert json.loads(rows.iloc[0]["account_json"]) == {"contract_no": "0003", "customer_no": "DEMO-07"}
 
 
 def test_consumption_cards_use_the_same_calendar_cutoff():
@@ -147,13 +167,10 @@ def test_vehicle_import_post_and_export(tmp_path):
     app = dashboard.create_app(key=EXAMPLE)
     headers = {"x-utilities-action": "dashboard"}
     _, body = request(app, "/api/view/vehicle")
-    assert b"Example Hybrid" in body
-    status, body = request(app, "/api/view/vehicle", query="view=fueling")
-    assert status == 200, body
-    fueling = json.loads(body)
-    assert len(fueling["figures"][0]["series"]) == 2
-    entry = fueling["tables"][0]["rows"][0]
-    assert entry["PricePerLiter"] is None and entry["Notes"] is None
+    assert json.loads(body)["metrics"]["Current odometer"] == {"value": "1,000 km", "detail": "2025-01-01"}
+    figures = json.loads(body)["figures"]
+    assert any(figure["title"] == "Odometer timeline" and figure["series"] for figure in figures)
+    assert any(figure["title"] == "Fueling history" and len(figure["series"]) == 2 for figure in figures)
     status, body = request(app, "/api/write/fueling", method="POST", headers=headers,
                            body=b'{"date":"2025-01-15","odometer_km":1300,"liters":23,"total_cost":35}')
     assert status == 200, body
@@ -189,3 +206,64 @@ def test_owner_key_is_stable_and_private(tmp_path):
     assert len(value) == 43
     assert owner_access.owner_key(tmp_path) == value
     assert (tmp_path / ".dashboard-owner").stat().st_mode & 0o777 == 0o600
+
+
+def test_vehicle_uses_recent_fueling_to_plan_and_persists_task_completion():
+    import pandas as pd
+    from utils.car_data import save_c3_master
+
+    today = pd.Timestamp.today().normalize()
+    save_c3_master(pd.DataFrame([
+        {"record_type": "maintenance", "record_id": "purchase", "event_date": today - pd.Timedelta(days=100),
+         "SubType": "Purchase", "OdometerKM": 900, "TotalCost": 9000},
+        {"record_type": "maintenance", "record_id": "parts", "event_date": today - pd.Timedelta(days=15),
+         "SubType": "Wipers", "OdometerKM": 1100, "TotalCost": 30},
+        {"record_type": "fueling", "record_id": "fuel-1", "event_date": today - pd.Timedelta(days=20),
+         "OdometerKM": 1000, "TotalCost": 40, "Liters": 20},
+        {"record_type": "fueling", "record_id": "fuel-2", "event_date": today - pd.Timedelta(days=10),
+         "OdometerKM": 1200, "TotalCost": 40, "Liters": 20},
+        {"record_type": "plan", "record_id": "mileage", "event_date": today - pd.Timedelta(days=100),
+         "SubType": "Change oil", "TriggerType": "Odometer", "TriggerOdometerKM": 1600},
+        {"record_type": "plan", "record_id": "calendar", "event_date": today - pd.Timedelta(days=1),
+         "SubType": "Inspection", "TriggerType": "Time"},
+        {"record_type": "plan", "record_id": "mixed", "event_date": today + pd.Timedelta(days=5),
+         "SubType": "Swap tyres", "TriggerType": "TimeOrOdometer", "TriggerOdometerKM": 1600},
+    ]))
+    app = dashboard.create_app(key=EXAMPLE)
+    _, body = request(app, "/api/view/vehicle", query="view=tasks")
+    tasks = {task["record_id"]: task for task in json.loads(body)["tasks"]}
+    assert tasks["mileage"]["due_date"] == (today + pd.Timedelta(days=10)).date().isoformat()
+    assert tasks["mileage"]["odometer_km"] == 1600
+    assert not tasks["mileage"]["overdue"]
+    assert tasks["calendar"]["overdue"]
+    assert tasks["mixed"]["due_date"] == (today + pd.Timedelta(days=5)).date().isoformat()
+    assert tasks["mixed"]["odometer_km"] == 1500
+    _, body = request(app, "/api/view/vehicle")
+    overview = json.loads(body)
+    assert set(overview["metrics"]) == {"Current odometer", "Distance since ownership", "Running cost per km"}
+    assert overview["figures"][2]["series"][0]["points"] == [30]
+    status, body = request(app, "/api/write/tasks", method="POST", headers={"x-utilities-action": "dashboard"},
+                           body=b'{"record_type":"plan","record_id":"calendar","completed":true}')
+    assert status == 200, body
+    _, body = request(app, "/api/view/vehicle", query="view=tasks")
+    assert {task["record_id"] for task in json.loads(body)["tasks"]} == {"mileage", "mixed"}
+    assert load_car_data().plan.set_index("record_id").loc["calendar", "completed"]
+
+
+def test_refresh_reports_completed_stages_without_calling_provider(monkeypatch):
+    app = dashboard.create_app(key=EXAMPLE)
+    assert request(app, "/api/refresh", headers={"authorization": ""})[0] == 401
+
+    def import_synthetic_readings(progress):
+        for current in (0, 1, 2):
+            progress(current, f"Stage {current + 1}")
+            status, body = request(app, "/api/refresh")
+            assert status == 200
+            assert json.loads(body) == {"running": True, "total": 3, "completed": current, "label": f"Stage {current + 1}"}
+
+    monkeypatch.setattr(dashboard.callbacks, "refresh_canonical_datasets", import_synthetic_readings)
+    status, body = request(app, "/api/write/refresh", method="POST", headers={"x-utilities-action": "dashboard"})
+    assert status == 200, body
+    status, body = request(app, "/api/refresh")
+    assert status == 200
+    assert json.loads(body) == {"running": False, "total": 3, "completed": 3, "label": "Readings refreshed"}

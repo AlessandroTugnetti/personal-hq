@@ -91,9 +91,70 @@ def test_leap_day_consumption_has_no_daily_baseline():
     from app.consumption import summarize
 
     frame = pd.DataFrame({
-        "timestamp": pd.to_datetime(["2023-02-28 11:00", "2023-02-28 13:00", "2024-02-29 12:00"]),
-        "consumption_kwh": [2, 9, 3],
+        "timestamp": pd.to_datetime(["2023-02-28 11:00", "2023-02-28 13:00", "2024-02-28 13:00", "2024-02-29 12:00"]),
+        "consumption_kwh": [2, 9, 9, 3],
     })
     day, month, year = summarize(frame, "electricity")["periods"]
     assert day["previous"] is None
-    assert month["previous"] == year["previous"] == 2
+    assert month["previous"] == year["previous"] == 9
+    assert month["total"] == year["total"] == 12
+    assert month["change"] == year["change"] == 0
+
+
+@pytest.mark.parametrize("kind", ["electricity", "gas"])
+def test_consumption_peaks_use_matching_calendar_slots_and_recent_years(kind):
+    from app.consumption import summarize
+
+    stamps = pd.date_range("2024-01-01", "2026-03-31 18:00", freq="h")
+    readings = pd.Series(1.0, index=stamps)
+    readings.loc[(stamps.month == 1) & (stamps.year == 2024)] = 12
+    readings.loc[(stamps.month == 2) & (stamps.year == 2026)] = 12
+    readings.loc[(stamps.month == 3) & (stamps.day == 5)] += 25
+    readings.loc[(stamps.month == 3) & (stamps.dayofweek == stamps[-1].dayofweek) & (stamps.hour == 19)] += 10
+    result = summarize(pd.DataFrame({"timestamp": stamps, "consumption_kwh": readings.to_numpy()}), kind)
+    day, month, year = result["periods"]
+    assert day["historical_peaks"][0]["label"] == "19:00"
+    assert month["historical_peaks"][0]["label"] == "5"
+    assert year["historical_peaks"][0]["label"] == "Feb"
+    assert all(len(card["historical_peaks"]) == 3 for card in (day, month, year))
+
+
+def test_annual_change_and_chart_ignore_unpaired_readings_but_total_keeps_them():
+    from app.consumption import summarize
+
+    frame = pd.DataFrame({
+        "timestamp": pd.to_datetime(["2025-01-01", "2025-02-01", "2025-03-01",
+                                     "2026-02-01", "2026-03-01", "2026-03-02"]),
+        "consumption_kwh": [999, 10, 8, 12, 6, 500],
+        "active_power_kw": [0, 1, 2, 1, 2, 4],
+    })
+    day, month, year = summarize(frame, "electricity")["periods"]
+    assert year["total"] == 518
+    assert year["previous"] == 18
+    assert year["change"] == 0 and year["matched_subset"]
+    assert year["chart"]["series"][0]["points"][:3] == [None, 12, 6]
+    assert year["chart"]["series"][1]["points"][:3] == [None, 10, 8]
+    for period in (day, month, year):
+        assert period["exceedance"]["axes"] == ["kW"]
+        assert max(point for point in period["exceedance"]["series"][0]["points"] if point is not None) == 4
+        assert set(period["exceedance"]["series"][2]["points"]) == {3}
+    assert all("exceedance" not in period for period in summarize(frame, "gas")["periods"])
+
+
+def test_energy_rate_excludes_full_sharing_bill_and_uses_supplier_line_quantity():
+    from app.plots import _combined_electricity_monthly_frame
+
+    supplier = pd.DataFrame([{
+        "period_end": "2026-03-31", "consumption_kwh": 0.2, "total_bill_eur": 25,
+        "energy_amount_eur": 21, "energie_consommation_jour_quantity": 100,
+    }])
+    sharing = pd.DataFrame([{
+        "period_end": "2026-03-31", "shared_consumption_kwh": 20, "total_bill_eur": 2100,
+        "energy_unit_price_eur_per_kwh": 0.16, "all_in_eur_per_kwh": 105,
+    }])
+    result = _combined_electricity_monthly_frame(supplier, sharing).iloc[0]
+    assert result["supplier_energy_tariff_eur_per_kwh"] == pytest.approx(0.21)
+    assert result["sharing_all_in_eur_per_kwh"] == 105
+    assert result["weighted_energy_tariff_eur_per_kwh"] == pytest.approx((0.21 * 0.2 + 0.16 * 20) / 20.2)
+    result = _combined_electricity_monthly_frame(supplier, sharing.drop(columns=["energy_unit_price_eur_per_kwh"])).iloc[0]
+    assert pd.isna(result["weighted_energy_tariff_eur_per_kwh"])
