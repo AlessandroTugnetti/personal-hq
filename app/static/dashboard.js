@@ -77,7 +77,7 @@ function showTiles(container, tiles) {
     const tile = element("article", undefined, "card stat");
     const info = element("div", undefined, "stat-content");
     info.append(element("span", label, "stat-label"), element("strong", value.value, "stat-value"));
-    if (value.detail) info.append(element("span", `Read ${value.detail}`, "stat-detail"));
+    if (value.detail) info.append(element("span", value.detail, "stat-detail"));
     tile.append(info);
     container.append(tile);
   }
@@ -278,24 +278,42 @@ function showParts(parts, root) {
   const section = element("section", undefined, "vehicle-parts");
   section.append(element("h2", "Vehicle parts"));
   const tiles = element("div", undefined, "part-tiles");
+  const dialog = element("dialog", undefined, "card part-dialog");
+  const heading = element("h3");
+  heading.id = "part-dialog-title";
+  dialog.setAttribute("aria-labelledby", heading.id);
+  const details = element("dl");
+  const controls = element("form");
+  controls.method = "dialog";
+  const close = element("button", "Close", "secondary");
+  close.autofocus = true;
+  controls.append(close);
+  dialog.append(heading, details, controls);
+  let opener;
+  dialog.addEventListener("close", () => opener?.focus({preventScroll: true}));
   for (const part of parts) {
-    const tile = element("details", undefined, "card part-tile");
-    const summary = element("summary");
+    const tile = element("button", undefined, "card part-tile");
+    tile.type = "button";
+    tile.setAttribute("aria-haspopup", "dialog");
     const icon = element("span", partIcons[part.icon] ?? partIcons.generic, "part-icon");
     icon.setAttribute("aria-hidden", "true");
     const title = element("span", undefined, "part-title");
     title.append(element("strong", part.name), element("span", `${part.brand} · ${part.model}`));
-    summary.append(icon, title);
-    const details = element("dl");
-    for (const [key, value] of [["Brand", part.brand], ["Model", part.model], ...part.details]) {
-      const row = element("div");
-      row.append(element("dt", key), element("dd", value));
-      details.append(row);
-    }
-    tile.append(summary, details);
+    tile.append(icon, title);
+    tile.onclick = () => {
+      opener = tile;
+      heading.textContent = part.name;
+      details.replaceChildren();
+      for (const [key, value] of [["Brand", part.brand], ["Model", part.model], ...part.details]) {
+        const row = element("div");
+        row.append(element("dt", key), element("dd", value));
+        details.append(row);
+      }
+      dialog.showModal();
+    };
     tiles.append(tile);
   }
-  section.append(tiles);
+  section.append(tiles, dialog);
   root.append(section);
 }
 

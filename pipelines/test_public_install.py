@@ -112,6 +112,8 @@ def test_populated_energy_and_bill_views():
         if kind == "electricity":
             assert ["Latest invoice", "DEMO-03"] in view["contracts"][1]["identifiers"]
             volume_figures = [figure for figure in view["figures"] if "kWh" in figure["axes"]]
+            assert view["figures"][0]["title"] == "Billed electricity and household benchmarks"
+            assert "Electricity Bills: Supplier, Sharing, Total" not in {figure["title"] for figure in view["figures"]}
             assert len(volume_figures) == 1
             series = volume_figures[0]["series"]
             assert [trace["points"] for trace in series[:3]] == [[100], [20], [120]]
@@ -172,13 +174,22 @@ def test_vehicle_import_post_and_export(tmp_path):
     app = dashboard.create_app(key=EXAMPLE)
     headers = {"x-utilities-action": "dashboard"}
     _, body = request(app, "/api/view/vehicle")
-    assert json.loads(body)["metrics"]["Current odometer"] == {"value": "1,000 km", "detail": "2025-01-01"}
+    assert json.loads(body)["metrics"]["Current odometer"] == {"value": "1,000 km", "detail": "Read 2025-01-01"}
     figures = json.loads(body)["figures"]
     assert any(figure["title"] == "Odometer timeline" and figure["series"] for figure in figures)
-    assert any(figure["title"] == "Fueling history" and len(figure["series"]) == 2 for figure in figures)
+    history = next(figure for figure in figures if figure["title"] == "Fueling history")
+    assert [(series["type"], series["unit"], series["points"]) for series in history["series"]] == [
+        ("bar", "L", [20]), ("bar", "€", [30]), ("bar", "€/L", [1.5]),
+    ]
     status, body = request(app, "/api/write/fueling", method="POST", headers=headers,
                            body=b'{"date":"2025-01-15","odometer_km":1300,"liters":23,"total_cost":35}')
     assert status == 200, body
+    status, body = request(app, "/api/view/vehicle")
+    assert status == 200, body
+    metrics = json.loads(body)["metrics"]
+    assert metrics["Average time between refuels"]["value"] == "14.0 days"
+    assert metrics["Average refuels per month"]["value"] == "2.2"
+    assert metrics["Estimated fuel consumption"] == {"value": "7.7 L/100 km", "detail": "13.0 km/L"}
     status, body = request(app, "/api/write/maintenance", method="POST", headers=headers,
                            body=b'{"date":"2025-01-16","odometer_km":1301,"subtype":"Inspection","total_cost":45}')
     assert status == 200, body
@@ -245,7 +256,7 @@ def test_vehicle_uses_recent_fueling_to_plan_and_persists_task_completion():
     assert tasks["mixed"]["odometer_km"] == 1500
     _, body = request(app, "/api/view/vehicle")
     overview = json.loads(body)
-    assert set(overview["metrics"]) == {"Current odometer", "Distance since ownership", "Running cost per km"}
+    assert {"Current odometer", "Distance since ownership", "Running cost per km"} <= set(overview["metrics"])
     assert overview["figures"][2]["series"][0]["points"] == [30]
     status, body = request(app, "/api/write/tasks", method="POST", headers={"x-utilities-action": "dashboard"},
                            body=b'{"record_type":"plan","record_id":"calendar","completed":true}')
@@ -261,7 +272,8 @@ def test_vehicle_overview_includes_ct_checklist_date_and_part_cards():
 
     c3_dir = settings.load_settings().paths.c3_dir
     (c3_dir / "current_tyres.json").write_text(json.dumps({"tyres": [
-        {"Position": "Front", "Brand": "Test Tyres", "Model": "T100", "Size": "195/65 R15"}]}))
+        {"Position": "Front wheel, photographed side", "Brand": "Test Tyres", "Model": "T100", "Size": "195/65 R15"},
+        {"Position": "Rear", "Brand": "Test Tyres", "Model": "T200"}]}))
     (c3_dir / "current_parts.json").write_text(json.dumps([
         {"name": "Bulb", "brand": "Test Lighting", "model": "L100", "icon": "light", "details": {"Power": "5 W"}},
         {"name": "Unknown bulb", "brand": "Test Lighting"},
@@ -288,8 +300,11 @@ def test_vehicle_overview_includes_ct_checklist_date_and_part_cards():
     assert tasks["unpaired"]["due_date"] == "2025-03-17" and tasks["unpaired"]["show_exact_date"]
     assert tasks["precheck"]["ct_precheck"] and not tasks["precheck"]["show_exact_date"]
     assert "tables" not in view
-    assert [(part["name"], part["icon"]) for part in view["parts"]] == [("Front tyre", "tyre"), ("Bulb", "light")]
-    assert ["Power", "5 W"] in view["parts"][1]["details"]
+    assert [(part["name"], part["icon"]) for part in view["parts"]] == [
+        ("Front Wheel", "tyre"), ("Rear Wheel", "tyre"), ("Bulb", "light"),
+    ]
+    assert view["parts"][0]["details"] == [["Size", "195/65 R15"]]
+    assert ["Power", "5 W"] in view["parts"][2]["details"]
 
 
 def test_refresh_reports_completed_stages_without_calling_provider(monkeypatch):

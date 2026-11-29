@@ -9,6 +9,8 @@ import pandas as pd
 
 def chart_data(figure):
     layout = figure.layout
+    metadata = layout.meta or {}
+    measure_units = metadata.get("measure_units", {})
     series = []
     categories = {}
     for trace in figure.data:
@@ -37,6 +39,8 @@ def chart_data(figure):
             "stack": (trace.offsetgroup or "total") if bar and layout.barmode in {"stack", "relative"} else None,
             "values": values,
         })
+        if trace.name in measure_units:
+            series[-1]["unit"] = measure_units[trace.name]
     labels = list(categories)
     if labels and all(label[:4].isdigit() and label[4:5] == "-" for label, _ in labels):
         labels.sort()
@@ -46,4 +50,4 @@ def chart_data(figure):
     axes = [layout.yaxis.title.text or ""]
     if any(item["axis"] == 1 for item in series):
         axes.append(layout.yaxis2.title.text or "")
-    return {"title": layout.title.text or "", "glossary": (layout.meta or {}).get("glossary"), "axes": axes, "categories": [label for label, _ in labels], "series": series}
+    return {"title": layout.title.text or "", "glossary": metadata.get("glossary"), "axes": axes, "categories": [label for label, _ in labels], "series": series}

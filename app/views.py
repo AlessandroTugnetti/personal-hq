@@ -45,7 +45,7 @@ def bill_frames(kind):
 
 
 def described(figure, glossary):
-    figure.update_layout(meta={"glossary": glossary})
+    figure.update_layout(meta={**(figure.layout.meta or {}), "glossary": glossary})
     return figure
 
 
@@ -75,7 +75,6 @@ def bills(query):
         contracts = [contract_summary(supplier, kind, "Electricity supplier"),
                      contract_summary(sharing, "sharing", "Energy sharing")]
         figures = bill_charts((supplier, sharing),
-            (plots.build_combined_electricity_bill_figure, "Supplier and sharing are the invoiced amounts. Total adds both bills for the month."),
             (plots.build_combined_electricity_consumption_figure, "Supplier and shared kWh are the billed portions. Total adds both. Dashed lines show annual household benchmarks divided by 12."),
             (plots.build_combined_electricity_unit_price_figure, "Supplier and sharing show the energy charge per kWh before tax and fees. The weighted average gives each rate a share based on billed kWh."),
             (plots.build_combined_electricity_all_in_figure, "Invoice amount divided by billed kWh. Includes taxes, fees and adjustments. The combined line uses both invoices."),
@@ -131,7 +130,7 @@ def vehicle(query):
         "metrics": car.vehicle_metrics(data),
         "figures": bill_charts((data,),
             (car._odometer_figure, "Mileage recorded on the odometer. Each date shows the reading logged for that visit."),
-            (car._fueling_figure, "Bars show litres purchased. The line shows the amount paid in EUR on the right axis."),
+            (car._fueling_figure, "Choose litres bought, the amount paid or the price per litre. Each bar represents one refueling."),
             (car._maintenance_figure, "Monthly sum of recorded service and repair costs since purchase."),
         ),
         "tasks": car.vehicle_tasks(data),

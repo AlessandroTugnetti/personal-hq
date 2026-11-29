@@ -48,10 +48,10 @@ def _window(readings, cutoff, period):
     return readings.loc[cutoff.to_period(frequency).start_time:cutoff]
 
 
-def _points(window, period, aggregate="sum"):
+def _points(window, period):
     _, grouping, labels = PERIODS[period]
     keys = window.index.hour if grouping == "h" else window.index.day - 1 if grouping == "D" else window.index.month - 1
-    totals = window.groupby(keys).agg(aggregate).reindex(range(len(labels)))
+    totals = window.groupby(keys).sum().reindex(range(len(labels)))
     return [float(value) if pd.notna(value) else None for value in totals]
 
 
@@ -129,13 +129,6 @@ def summarize(frame, kind):
 
     latest = readings.index[-1]
     previous = latest - pd.DateOffset(years=1)
-    power = pd.Series(dtype=float)
-    if kind == "electricity":
-        power_columns = frame.reindex(columns=["active_power_kw", "power_kw"])
-        power = pd.to_numeric(power_columns["active_power_kw"], errors="coerce").fillna(
-            pd.to_numeric(power_columns["power_kw"], errors="coerce"))
-        power.index = pd.DatetimeIndex(frame.timestamp)
-        power = power.loc[power.ge(0) & power.lt(float("inf")) & power.index.notna()].sort_index()
     peaks = _historical_peaks(readings, latest)
     periods = []
     for period, (_, _, labels) in PERIODS.items():
@@ -163,24 +156,16 @@ def summarize(frame, kind):
             ],
         }
         if kind == "electricity":
-            peak = _points(_window(power, latest, period), period, "max")
-            prior_peak = (_points(_window(power, prior_cutoff, period), period, "max")
-                          if comparable else [None] * len(labels))
-            if any(point is not None for point in peak + prior_peak):
-                chart["title"] += " and peak power"
-                chart["glossary"] += (
-                    " Consumption is on the left axis. The right axis shows the highest recorded "
-                    "power per interval. Values above the 3 kW line exceeded the threshold."
-                )
-                chart["axes"].append("kW")
-                chart["series"].extend([
-                    {"name": f"{latest.year} peak power", "type": "line", "axis": 1, "points": peak},
-                    {"name": f"{previous.year} peak power", "type": "line", "axis": 1, "points": prior_peak, "dashed": True},
-                    {"name": "3 kW threshold", "type": "line", "axis": 1, "reference": True, "opacity": 0.72,
-                     "points": [THRESHOLD_KW] * len(labels)},
-                ])
-            else:
-                chart["glossary"] += " Power readings are unavailable for this period."
+            chart["glossary"] += (
+                " Consumption uses the left kWh scale. The right kW scale shows the 3 kW power "
+                "threshold as a reference. Identifying exceedances requires measured power."
+            )
+            chart["axes"].append("kW")
+            chart["axisMaxima"] = [None, THRESHOLD_KW + 1]
+            chart["series"].append({
+                "name": "3 kW threshold", "type": "line", "axis": 1, "reference": True, "opacity": 0.72,
+                "points": [THRESHOLD_KW] * len(labels),
+            })
         periods.append({
             "period": period, "total": total, "previous": baseline,
             "change": change if change is not None and isfinite(change) else None,

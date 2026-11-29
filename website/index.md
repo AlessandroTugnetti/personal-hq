@@ -6,9 +6,9 @@ description: Monitor Leneda consumption, utility bills, and vehicle records from
 
 ## What you can track
 
-- **Electricity and gas** from Leneda, with year-over-year comparisons, historical peak hours, days and months, and peak power and its 3 kW threshold alongside electricity consumption.
+- **Electricity and gas** from Leneda, with year-over-year comparisons, historical peak hours, days and months, and a 3 kW power reference alongside electricity consumption.
 - **Utility bills** next to each meter, with billed electricity and household benchmarks in one chart, full billing history, and imports from supported supplier, energy-sharing, and gas PDFs.
-- **Vehicle records** including fuel, mileage, maintenance, expandable component cards and open tasks with a technical inspection checklist.
+- **Vehicle records** including refueling history with selectable measures, updated fuel economy estimates, mileage, maintenance, component details and open tasks with a technical inspection checklist.
 
 [View the source and setup guide](https://github.com/AlessandroTugnetti/personal-hq#readme)
 

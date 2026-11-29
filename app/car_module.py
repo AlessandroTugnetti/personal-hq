@@ -115,12 +115,28 @@ def vehicle_metrics(data: CarDataBundle) -> dict:
     costs = pd.concat([data.fueling.get("TotalCost", pd.Series(dtype=float)),
                        _non_purchase_maintenance(data.maintenance).get("TotalCost", pd.Series(dtype=float))])
     spent = pd.to_numeric(costs, errors="coerce").sum(min_count=1)
-    return {
+    fuel = _fueling_insights(data.fueling)
+    days = fuel["days_per_refuel"]
+    monthly = fuel["refuels_per_month"]
+    consumption = fuel["litres_per_100km"]
+    metrics = {
         "Current odometer": {"value": _format_km(latest_km),
-                             "detail": latest_date.date().isoformat() if pd.notna(latest_date) else None},
+                             "detail": f"Read {latest_date.date().isoformat()}" if pd.notna(latest_date) else None},
         "Distance since ownership": {"value": _format_km(distance)},
         "Running cost per km": {"value": f"€{spent / distance:.4f}" if distance and pd.notna(spent) else "N/A"},
+        "Average time between refuels": {"value": f"{days:.1f} days" if days is not None else "N/A"},
+        "Average refuels per month": {"value": f"{monthly:.1f}" if monthly is not None else "N/A"},
+        "Estimated fuel consumption": {
+            "value": f"{consumption:.1f} L/100 km" if consumption is not None else "N/A",
+            "detail": f"{fuel['km_per_litre']:.1f} km/L" if consumption is not None else None,
+        },
     }
+    if station := fuel["best_station"]:
+        metrics["Lowest recorded fuel price"] = {
+            "value": station["name"],
+            "detail": f"€{station['eur_per_litre']:.3f}/L · {station['visits']} visits",
+        }
+    return metrics
 
 
 def _odometer_figure(data: CarDataBundle) -> go.Figure:
@@ -144,44 +160,20 @@ def _odometer_figure(data: CarDataBundle) -> go.Figure:
 
 
 def _fueling_figure(data: CarDataBundle) -> go.Figure:
-    frame = data.fueling.copy()
     fig = go.Figure()
-    if not frame.empty:
-        frame["date"] = pd.to_datetime(frame["date"], errors="coerce")
-        frame = frame.sort_values("date")
-        hover_data = pd.DataFrame(
-            {
-                "OdometerKM": pd.to_numeric(frame.get("OdometerKM", pd.Series(pd.NA, index=frame.index)), errors="coerce"),
-                "PricePerLiter": pd.to_numeric(frame.get("PricePerLiter", pd.Series(pd.NA, index=frame.index)), errors="coerce"),
-                "TotalCost": pd.to_numeric(frame.get("TotalCost", pd.Series(pd.NA, index=frame.index)), errors="coerce"),
-            }
-        )
-        fig.add_trace(
-            go.Bar(
-                x=frame["date"],
-                y=frame["Liters"],
-                name="Liters",
-                marker_color=PALETTE[1],
-                opacity=0.62,
-                width=3 * 24 * 60 * 60 * 1000,
-                customdata=hover_data[["OdometerKM", "TotalCost", "PricePerLiter"]],
-                hovertemplate="%{x|%Y-%m-%d}<br>%{y:.2f} L<br>%{customdata[1]:.2f} EUR<br>%{customdata[2]:.3f} EUR/L<br>%{customdata[0]:,.0f} km<extra></extra>",
-            )
-        )
-        fig.add_trace(
-            go.Scatter(
-                x=frame["date"],
-                y=frame["TotalCost"],
-                mode="lines+markers",
-                name="Fuel cost (EUR)",
-                line={"color": PALETTE[4], "width": 5},
-                marker={"size": 10, "line": {"width": 1, "color": "white"}},
-                yaxis="y2",
-                hovertemplate="%{x|%Y-%m-%d}<br>%{y:.2f} EUR<extra></extra>",
-            )
-        )
-        fig.update_layout(yaxis={"title": "Liters"}, yaxis2={"title": "EUR", "overlaying": "y", "side": "right"})
-        fig.update_layout(bargap=0.72)
+    if not data.fueling.empty:
+        frame = data.fueling.sort_values("date", kind="stable")
+        litres = frame["Liters"]
+        paid = frame["TotalCost"]
+        measures = {
+            "Litres": ("L", litres),
+            "Amount paid": ("€", paid),
+            "Price per litre": ("€/L", paid.div(litres.where(litres.gt(0)))),
+        }
+        for name, (_, values) in measures.items():
+            fig.add_trace(go.Bar(x=frame["date"], y=values, name=name))
+        fig.update_layout(meta={"measure_units": {name: unit for name, (unit, _) in measures.items()}})
+        fig.update_yaxes(title_text="L")
     fig.update_xaxes(title_text="Date")
     return apply_dashboard_layout(fig, "Fueling history")
 
@@ -258,11 +250,11 @@ def vehicle_parts(tyre_record: dict, records: list[dict]) -> list[dict]:
         for tyre in tyre_record.get("tyres") or []:
             if not isinstance(tyre, dict):
                 continue
-            position = str(tyre.get("Position") or "").strip()
+            position = re.match(r"^(front|rear)\b", str(tyre.get("Position") or "").strip(), re.I)
             tyres.append({
-                "name": f"{position.capitalize()} tyre" if position else "Tyre",
+                "name": f"{position[1].title()} Wheel" if position else "Wheel",
                 "icon": "tyre", "brand": tyre.get("Brand"), "model": tyre.get("Model"),
-                "details": {key: value for key, value in tyre.items() if key not in {"Brand", "Model"}},
+                "details": {key: value for key, value in tyre.items() if key not in {"Position", "Brand", "Model"}},
             })
     parts = []
     for record in [*tyres, *records]:

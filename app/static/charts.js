@@ -8,6 +8,8 @@ const resizeCharts = new ResizeObserver((entries) => {
 });
 const amountFormat = new Intl.NumberFormat(undefined, {maximumFractionDigits: 2});
 
+const priceFormat = new Intl.NumberFormat(undefined, {minimumFractionDigits: 3, maximumFractionDigits: 3});
+
 const months = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 
 function monthLabel(value) {
@@ -35,7 +37,6 @@ async function renderDashboardCharts(container, figures, cancelled) {
   const library = await chartLibrary;
   if (cancelled()) return;
   for (const figure of figures) {
-    const palette = ["#41d9b6", "#9aabf1", "#ffbe72", "#f390a0", "#85c7ed", "#c6a8f7"];
     const card = document.createElement("section");
     card.className = "card chart-card";
     const heading = document.createElement("h2");
@@ -55,7 +56,10 @@ async function renderDashboardCharts(container, figures, cancelled) {
       });
       heading.append(info, help);
     } else heading.textContent = figure.title;
-    card.append(heading);
+    const header = document.createElement("div");
+    header.className = "chart-header";
+    header.append(heading);
+    card.append(header);
     const plot = document.createElement("div");
     plot.className = "plot";
     plot.setAttribute("role", "img");
@@ -64,53 +68,83 @@ async function renderDashboardCharts(container, figures, cancelled) {
     container.append(card);
     const chart = library.init(plot, null, {renderer: "canvas"});
     charts.set(plot, chart);
-    chart.setOption({
-      color: palette,
-      animationDuration: matchMedia("(prefers-reduced-motion: reduce)").matches ? 0 : 280,
-      textStyle: {fontFamily: "system-ui, sans-serif", color: "#a9b7c8"},
-      grid: {left: 12, right: 14, top: 38, bottom: 20, outerBoundsMode: "same"},
-      legend: figure.series.length > 1 ? {
-        type: "scroll", top: 0, left: 8, right: 8, icon: "roundRect",
-        textStyle: {color: "#d0d9e6"}, pageTextStyle: {color: "#a9b7c8"},
-      } : undefined,
-      tooltip: {
-        trigger: "axis", renderMode: "richText", confine: true, backgroundColor: "#182536",
-        borderColor: "#35445a", textStyle: {color: "#edf2f7"},
-        axisPointer: {label: {formatter: ({value}) => monthLabel(value)}},
-        valueFormatter: (value) => value == null || value === "-" ? "No reading" : amountFormat.format(value),
-      },
-      xAxis: {
-        type: "category", data: figure.categories,
-        boundaryGap: figure.series.some((series) => series.type === "bar"),
-        axisLabel: {hideOverlap: true, color: "#a9b7c8", formatter: monthLabel},
-        axisLine: {lineStyle: {color: "#3a4961"}},
-        axisTick: {show: false},
-        axisPointer: {lineStyle: {color: "#7585a0", type: "dashed"}, label: {formatter: ({value}) => monthLabel(value)}},
-      },
-      yAxis: figure.axes.map((axis, index) => ({
-        type: "value", name: axis, nameTextStyle: {color: "#a9b7c8"},
-        axisLabel: {color: "#a9b7c8"},
-        splitLine: {show: index === 0, lineStyle: {color: "#29384c"}},
-        min: figure.comparison ? 0 : undefined,
-      })),
-      series: figure.series.map((series, index) => ({
-        markLine: series.reference && figure.categories.length === 1 ? {
-          data: [{yAxis: series.points[0]}], silent: true, symbol: "none", label: {show: false},
-          lineStyle: {type: "dashed", opacity: series.opacity ?? 1},
-        } : undefined,
-        z: series.reference ? 1 : 3,
-        name: series.name, type: series.type, data: series.points,
-        yAxisIndex: series.axis ?? 0, stack: series.stack ?? undefined,
-        barMaxWidth: 28, itemStyle: series.type === "bar" ? {borderRadius: [3, 3, 0, 0]} : undefined,
-        showSymbol: false,
-        lineStyle: {
-          width: series.reference ? 1 : index === 0 ? 3 : 2,
-          type: series.reference || series.dashed ? "dashed" : "solid",
-          opacity: series.opacity ?? 1,
-        },
-        areaStyle: figure.comparison && index === 0 ? {opacity: 0.12} : undefined,
-      })),
-    });
+    const measures = figure.series.filter((series) => series.unit);
+    if (measures.length) {
+      const select = document.createElement("select");
+      select.className = "chart-measure";
+      select.setAttribute("aria-label", "Fueling measure");
+      for (const [index, measure] of measures.entries()) {
+        select.add(new Option(measure.name, index));
+      }
+      select.hidden = measures.length === 1;
+      header.append(select);
+      const showMeasure = () => {
+        const series = measures[Number(select.value)];
+        plot.setAttribute("aria-label", `${figure.title}, ${series.name}`);
+        chart.setOption(chartOptions({ ...figure, series: [series], axes: [series.unit] }), {notMerge: true});
+      };
+      select.addEventListener("change", showMeasure);
+      showMeasure();
+    } else {
+      chart.setOption(chartOptions(figure));
+    }
     resizeCharts.observe(plot);
   }
+}
+
+function chartOptions(figure) {
+  const unit = figure.series[0]?.unit;
+  const pointerLabel = ({value}) => unit ? value : monthLabel(value);
+  const format = unit === "€/L" ? priceFormat : amountFormat;
+  return {
+  color: ["#41d9b6", "#9aabf1", "#ffbe72", "#f390a0", "#85c7ed", "#c6a8f7"],
+  animationDuration: matchMedia("(prefers-reduced-motion: reduce)").matches ? 0 : 280,
+  textStyle: {fontFamily: "system-ui, sans-serif", color: "#a9b7c8"},
+    grid: {left: 12, right: 14, top: figure.comparison ? 54 : 38, bottom: 20, outerBoundsMode: "same"},
+  legend: figure.series.length > 1 ? {
+      type: figure.comparison ? "plain" : "scroll", top: 0, left: 8, right: 8, icon: "roundRect",
+    textStyle: {color: "#d0d9e6"}, pageTextStyle: {color: "#a9b7c8"},
+  } : undefined,
+  tooltip: {
+    trigger: "axis", renderMode: "richText", confine: true, backgroundColor: "#182536",
+    borderColor: "#35445a", textStyle: {color: "#edf2f7"},
+    axisPointer: {label: {formatter: pointerLabel}},
+    valueFormatter: (value) => {
+        if (value == null || value === "-") return "No reading";
+        return unit ? `${format.format(value)} ${unit}` : format.format(value);
+      },
+  },
+  xAxis: {
+    type: "category", data: figure.categories,
+    boundaryGap: figure.series.some((series) => series.type === "bar"),
+    axisLabel: {hideOverlap: true, color: "#a9b7c8", formatter: monthLabel},
+    axisLine: {lineStyle: {color: "#3a4961"}},
+    axisTick: {show: false},
+    axisPointer: {lineStyle: {color: "#7585a0", type: "dashed"}, label: {formatter: pointerLabel}},
+  },
+  yAxis: figure.axes.map((axis, index) => ({
+    type: "value", name: axis, nameTextStyle: {color: "#a9b7c8"},
+    axisLabel: {color: "#a9b7c8"},
+    splitLine: {show: index === 0, lineStyle: {color: "#29384c"}},
+    min: figure.comparison ? 0 : undefined,
+      max: figure.axisMaxima?.[index] ?? undefined,
+  })),
+  series: figure.series.map((series, index) => ({
+    markLine: series.reference && figure.categories.length === 1 ? {
+      data: [{yAxis: series.points[0]}], silent: true, symbol: "none", label: {show: false},
+      lineStyle: {type: "dashed", opacity: series.opacity ?? 1},
+    } : undefined,
+    z: series.reference ? 1 : 3,
+    name: series.name, type: series.type, data: series.points,
+    yAxisIndex: series.axis ?? 0, stack: series.stack ?? undefined,
+    barMaxWidth: 28, itemStyle: series.type === "bar" ? {borderRadius: [3, 3, 0, 0]} : undefined,
+    showSymbol: false,
+    lineStyle: {
+      width: series.reference ? 1 : index === 0 ? 3 : 2,
+      type: series.reference || series.dashed ? "dashed" : "solid",
+      opacity: series.opacity ?? 1,
+    },
+    areaStyle: figure.comparison && index === 0 ? {opacity: 0.12} : undefined,
+  })),
+  };
 }

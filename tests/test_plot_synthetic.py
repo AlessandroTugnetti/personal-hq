@@ -137,10 +137,12 @@ def test_annual_change_and_chart_ignore_unpaired_readings_but_total_keeps_them()
     for period in (day, month, year):
         assert "exceedance" not in period
         assert period["chart"]["axes"] == ["kWh", "kW"]
-        peak, prior_peak, threshold = period["chart"]["series"][2:]
-        assert peak["axis"] == prior_peak["axis"] == threshold["axis"] == 1
-        assert max(point for point in peak["points"] if point is not None) == 4
+        current, prior, threshold = period["chart"]["series"]
+        assert current["name"] == "2026 consumption" and prior["name"] == "2025 consumption"
+        assert threshold["axis"] == 1 and threshold["name"] == "3 kW threshold"
         assert threshold["reference"] and set(threshold["points"]) == {3}
+    assert all(len(period["chart"]["series"]) == 3
+               for period in summarize(frame.drop(columns="active_power_kw"), "electricity")["periods"])
     assert all(len(period["chart"]["axes"]) == 1 for period in summarize(frame, "gas")["periods"])
 
 
