@@ -9,7 +9,6 @@ from time import perf_counter
 
 import pandas as pd
 
-from config.paths import get_paths
 from config.settings import load_settings
 from utils.file_utils import get_logger, write_master_csv
 
@@ -17,11 +16,21 @@ from utils.file_utils import get_logger, write_master_csv
 
 def load_current_tyres(path: Path | None = None) -> dict:
     """Read the optional local fitment record without changing the car ledger."""
-    path = path if path is not None else get_paths().c3_dir / "current_tyres.json"
+    path = path if path is not None else load_settings().paths.c3_dir / "current_tyres.json"
     if not path.exists():
         return {}
     with path.open(encoding="utf-8") as source:
         return json.load(source)
+
+
+def load_recorded_parts() -> list[dict]:
+    """Read the optional inventory stored alongside the private vehicle ledger."""
+    path = load_settings().paths.c3_dir / "current_parts.json"
+    if not path.exists():
+        return []
+    with path.open(encoding="utf-8") as source:
+        records = json.load(source)
+    return records if isinstance(records, list) else []
 
 
 @dataclass(frozen=True)
@@ -205,6 +214,13 @@ def _next_numeric_value(frame: pd.DataFrame, column: str, *, default: int = 1) -
 
 def normalize_task_category(*, subtype: object = pd.NA, compliance_type: object = pd.NA, event_type: object = pd.NA, notes: object = pd.NA) -> str:
     tokens = " ".join(str(value) for value in (subtype, compliance_type, event_type, notes) if not pd.isna(value)).lower()
+    ct_tokens = re.sub(r"[-_]+", " ", tokens)
+    if re.search(r"\bct\s+pre\s*check\b", ct_tokens):
+        return "ct_precheck"
+    if "ct reminder" in ct_tokens:
+        return "ct_reminder"
+    if any(marker in ct_tokens for marker in ("ct due", "ct overdue", "ctexpiry", "ct expiry", "technical inspection")):
+        return "ct_due"
     if "annual service" in tokens or "annual maintenance" in tokens:
         return "annual_maintenance"
     if "brake fluid" in tokens:
@@ -223,12 +239,6 @@ def normalize_task_category(*, subtype: object = pd.NA, compliance_type: object 
         return "lambda_sensor"
     if "shock" in tokens:
         return "shocks"
-    if "ct pre-check" in tokens:
-        return "ct_precheck"
-    if "ct reminder" in tokens:
-        return "ct_reminder"
-    if "ct due" in tokens or "ctexpiry" in tokens or "technical inspection" in tokens:
-        return "ct_due"
     if "recall" in tokens:
         return "recall"
     return ""

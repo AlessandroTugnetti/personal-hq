@@ -111,6 +111,11 @@ def test_populated_energy_and_bill_views():
         assert ["Contract number", f"TEST-{kind.upper()}"] in view["contracts"][0]["identifiers"]
         if kind == "electricity":
             assert ["Latest invoice", "DEMO-03"] in view["contracts"][1]["identifiers"]
+            volume_figures = [figure for figure in view["figures"] if "kWh" in figure["axes"]]
+            assert len(volume_figures) == 1
+            series = volume_figures[0]["series"]
+            assert [trace["points"] for trace in series[:3]] == [[100], [20], [120]]
+            assert all(trace["reference"] and trace["opacity"] == 0.25 for trace in series[3:])
             assert any(figure["title"] == "Shared Electricity Unit Price" and figure["series"]
                        for figure in view["figures"])
 
@@ -147,7 +152,7 @@ def test_consumption_cards_use_the_same_calendar_cutoff():
     day, month, year = payload["periods"]
     assert [(card["total"], card["previous"]) for card in (day, month, year)] == [(6, 4), (18, 14), (20, 24)]
     assert day["change"] == 50 and year["change"] < 0
-    current, prior = day["chart"]["series"]
+    current, prior = day["chart"]["series"][:2]
     assert (current["points"][12], prior["points"][12]) == (6, 4)
     assert prior["points"][13] is None
 
@@ -248,6 +253,43 @@ def test_vehicle_uses_recent_fueling_to_plan_and_persists_task_completion():
     _, body = request(app, "/api/view/vehicle", query="view=tasks")
     assert {task["record_id"] for task in json.loads(body)["tasks"]} == {"mileage", "mixed"}
     assert load_car_data().plan.set_index("record_id").loc["calendar", "completed"]
+
+
+def test_vehicle_overview_includes_ct_checklist_date_and_part_cards():
+    import pandas as pd
+    from utils.car_data import save_c3_master
+
+    c3_dir = settings.load_settings().paths.c3_dir
+    (c3_dir / "current_tyres.json").write_text(json.dumps({"tyres": [
+        {"Position": "Front", "Brand": "Test Tyres", "Model": "T100", "Size": "195/65 R15"}]}))
+    (c3_dir / "current_parts.json").write_text(json.dumps([
+        {"name": "Bulb", "brand": "Test Lighting", "model": "L100", "icon": "light", "details": {"Power": "5 W"}},
+        {"name": "Unknown bulb", "brand": "Test Lighting"},
+    ]))
+    save_c3_master(pd.DataFrame([
+        {"record_type": "compliance", "record_id": "ct", "event_date": "2025-04-16",
+         "VehicleKey": 9, "ComplianceType": "CTExpiry"},
+        {"record_type": "event_type", "record_id": "ct-precheck", "EventTypeKey": 11,
+         "SubType": "CT Pre-check", "EventType": "Inspection"},
+        {"record_type": "plan", "record_id": "precheck", "event_date": "2025-03-31",
+         "VehicleKey": 9, "EventTypeKey": 11, "Notes": "Inspect tyre wear"},
+        {"record_type": "plan", "record_id": "reminder", "event_date": "2025-04-01",
+         "VehicleKey": 9, "SubType": "CT Due"},
+        {"record_type": "plan", "record_id": "unpaired", "event_date": "2025-03-17",
+         "VehicleKey": 10, "SubType": "CT Overdue"},
+    ]))
+    app = dashboard.create_app(key=EXAMPLE)
+    status, body = request(app, "/api/view/vehicle")
+    assert status == 200, body
+    view = json.loads(body)
+    tasks = {task["record_id"]: task for task in view["tasks"]}
+    assert set(tasks) == {"ct", "precheck", "unpaired"}
+    assert tasks["ct"]["due_date"] == "2025-04-16" and tasks["ct"]["show_exact_date"]
+    assert tasks["unpaired"]["due_date"] == "2025-03-17" and tasks["unpaired"]["show_exact_date"]
+    assert tasks["precheck"]["ct_precheck"] and not tasks["precheck"]["show_exact_date"]
+    assert "tables" not in view
+    assert [(part["name"], part["icon"]) for part in view["parts"]] == [("Front tyre", "tyre"), ("Bulb", "light")]
+    assert ["Power", "5 W"] in view["parts"][1]["details"]
 
 
 def test_refresh_reports_completed_stages_without_calling_provider(monkeypatch):

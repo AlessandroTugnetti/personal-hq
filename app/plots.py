@@ -448,36 +448,16 @@ def build_combined_electricity_consumption_figure(electricity_bills: pd.DataFram
         fig = go.Figure()
         if combined.empty:
             return apply_dashboard_layout(fig, "Billed electricity and household benchmarks")
-        fig.add_trace(
-            go.Scatter(
-                x=combined["period_end"],
-                y=combined["supplier_consumption_kwh"],
-                mode="lines+markers",
-                name="Electricity supplier",
-                line={"color": "#1f3a93", "width": 3},
-                marker={"size": 7},
-            )
-        )
-        fig.add_trace(
-            go.Scatter(
-                x=combined["period_end"],
-                y=combined["sharing_consumption_kwh"],
-                mode="lines+markers",
-                name="Sharing",
-                line={"color": "#2b9348", "width": 3},
-                marker={"size": 7},
-            )
-        )
-        fig.add_trace(
-            go.Scatter(
-                x=combined["period_end"],
-                y=combined["total_consumption_kwh"],
-                mode="lines+markers",
-                name="Total electricity + sharing",
-                line={"color": "#d62828", "width": 4},
-                marker={"size": 8},
-            )
-        )
+        for column, name in (
+            ("supplier_consumption_kwh", "Electricity supplier"),
+            ("sharing_consumption_kwh", "Sharing"),
+            ("total_consumption_kwh", "Total electricity + sharing"),
+        ):
+            values = {"x": combined["period_end"], "y": combined[column], "name": name}
+            if len(combined) == 1:
+                fig.add_trace(go.Bar(**values))
+            else:
+                fig.add_trace(go.Scatter(**values, mode="lines"))
         for (label, annual_value), color in zip(
             HOUSEHOLD_BENCHMARKS_ANNUAL.items(),
             ["#ff7f11", "#b5179e", "#6a4c93", "#118ab2", "#8c564b"],

@@ -153,38 +153,37 @@ def summarize(frame, kind):
         matched_subset = paired and (len(matched_current) < len(current) or len(matched_prior) < len(prior))
         current_points = _points(matched_current if paired else current, period)
         prior_points = _points(matched_prior, period)
+        chart = {
+            "title": f"{period.title()} consumption",
+            "glossary": "The card total includes all readings. The consumption comparison uses calendar intervals measured in both years. Without a match, the chart shows the current series.",
+            "axes": [unit], "categories": labels, "comparison": True,
+            "series": [
+                {"name": f"{latest.year} consumption", "type": "line", "points": current_points},
+                {"name": f"{previous.year} consumption", "type": "line", "points": prior_points, "dashed": True},
+            ],
+        }
+        if kind == "electricity":
+            peak = _points(_window(power, latest, period), period, "max")
+            prior_peak = (_points(_window(power, prior_cutoff, period), period, "max")
+                          if comparable else [None] * len(labels))
+            if any(point is not None for point in peak + prior_peak):
+                chart["title"] += " and peak power"
+                chart["glossary"] += (
+                    " Consumption is on the left axis. The right axis shows the highest recorded "
+                    "power per interval. Values above the 3 kW line exceeded the threshold."
+                )
+                chart["axes"].append("kW")
+                chart["series"].extend([
+                    {"name": f"{latest.year} peak power", "type": "line", "axis": 1, "points": peak},
+                    {"name": f"{previous.year} peak power", "type": "line", "axis": 1, "points": prior_peak, "dashed": True},
+                    {"name": "3 kW threshold", "type": "line", "axis": 1, "reference": True, "opacity": 0.72,
+                     "points": [THRESHOLD_KW] * len(labels)},
+                ])
+            else:
+                chart["glossary"] += " Power readings are unavailable for this period."
         periods.append({
             "period": period, "total": total, "previous": baseline,
             "change": change if change is not None and isfinite(change) else None,
-            "matched_subset": matched_subset,
-            "historical_peaks": peaks[period],
-            "chart": {
-                "title": f"{period.title()} consumption",
-                "glossary": "The card total includes all readings. The comparison and both lines use only calendar intervals measured in both years. Without a match, the chart shows the current series.",
-                "axes": [unit],
-                "categories": labels,
-                "series": [
-                    {"name": str(latest.year), "type": "line", "points": current_points},
-                    {"name": str(previous.year), "type": "line", "points": prior_points},
-                ],
-                "comparison": True,
-            },
+            "matched_subset": matched_subset, "historical_peaks": peaks[period], "chart": chart,
         })
-        if kind == "electricity":
-            peak = _points(_window(power, latest, period), period, "max")
-            prior_peak = _points(_window(power, prior_cutoff, period), period, "max") if comparable else [None] * len(labels)
-            if any(point is not None for point in peak + prior_peak):
-                periods[-1]["exceedance"] = {
-                    "title": "Power demand above 3 kW",
-                    "glossary": "Each point shows the highest recorded power in its hour, day or month. Values above the dashed 3 kW line exceeded the threshold.",
-                    "axes": ["kW"], "categories": labels, "comparison": True,
-                    "series": [
-                        {"name": str(latest.year), "type": "line", "points": peak},
-                        {"name": str(previous.year), "type": "line", "points": prior_peak},
-                        {"name": "3 kW threshold", "type": "line", "reference": True, "opacity": 0.72,
-                         "points": [THRESHOLD_KW] * len(labels)},
-                    ],
-                }
-            else:
-                periods[-1]["exceedance_message"] = "No recorded power readings for the 3 kW comparison."
     return {"through": latest.isoformat(), "unit": unit, "periods": periods}

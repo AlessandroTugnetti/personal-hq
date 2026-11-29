@@ -63,12 +63,12 @@ def test_contract_invoice_date_breaks_period_ties_and_empty_is_explicit():
     assert latest_contract_details(frame, "electricity")["invoice"] == "corrected"
 
 
-def test_contract_table_preserves_identifiers_as_plain_values():
-    from app.views import table
+def test_contract_summary_preserves_provider_as_plain_text():
+    from app.views import contract_summary
 
-    identifier = '<b>Example & Co</b>'
-    result = table("Contract", pd.DataFrame({"Provider": [identifier]}))
-    assert result["rows"] == [{"Provider": identifier}]
+    provider = '<b>Example & Co</b>'
+    result = contract_summary(pd.DataFrame([{"provider": provider}]), "sharing", "Energy sharing")
+    assert result["provider"] == provider
 
 
 def test_gas_consumption_uses_one_measured_unit_and_does_not_invent_percentages():
@@ -135,10 +135,13 @@ def test_annual_change_and_chart_ignore_unpaired_readings_but_total_keeps_them()
     assert year["chart"]["series"][0]["points"][:3] == [None, 12, 6]
     assert year["chart"]["series"][1]["points"][:3] == [None, 10, 8]
     for period in (day, month, year):
-        assert period["exceedance"]["axes"] == ["kW"]
-        assert max(point for point in period["exceedance"]["series"][0]["points"] if point is not None) == 4
-        assert set(period["exceedance"]["series"][2]["points"]) == {3}
-    assert all("exceedance" not in period for period in summarize(frame, "gas")["periods"])
+        assert "exceedance" not in period
+        assert period["chart"]["axes"] == ["kWh", "kW"]
+        peak, prior_peak, threshold = period["chart"]["series"][2:]
+        assert peak["axis"] == prior_peak["axis"] == threshold["axis"] == 1
+        assert max(point for point in peak["points"] if point is not None) == 4
+        assert threshold["reference"] and set(threshold["points"]) == {3}
+    assert all(len(period["chart"]["axes"]) == 1 for period in summarize(frame, "gas")["periods"])
 
 
 def test_energy_rate_excludes_full_sharing_bill_and_uses_supplier_line_quantity():

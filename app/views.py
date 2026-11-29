@@ -1,24 +1,15 @@
 """Private dashboard views built from the existing canonical datasets."""
 from __future__ import annotations
 
-import json
-
-import pandas as pd
-
 from app import car_module as car, consumption, plots
 from config.settings import load_settings
-from utils.car_data import load_car_data, load_current_tyres
+from utils.car_data import load_car_data, load_current_tyres, load_recorded_parts
 from utils.contract_details import latest_contract_details
 from utils.data_loader import (
     load_electricity_bills_data,
     load_electricity_sharing_bills_data, load_energy_data, load_gas_advance_history,
     load_gas_bills_data,
 )
-
-
-def table(title, frame, limit=500):
-    return {"title": title, "rows": json.loads(frame.head(limit).to_json(orient="records", date_format="iso")),
-            "total": len(frame)}
 
 
 def energy_kind(value):
@@ -86,7 +77,6 @@ def bills(query):
         figures = bill_charts((supplier, sharing),
             (plots.build_combined_electricity_bill_figure, "Supplier and sharing are the invoiced amounts. Total adds both bills for the month."),
             (plots.build_combined_electricity_consumption_figure, "Supplier and shared kWh are the billed portions. Total adds both. Dashed lines show annual household benchmarks divided by 12."),
-            (plots.build_combined_electricity_bill_vs_consumption_figure, "Bars show invoiced amounts in EUR. The line shows total billed consumption in kWh on the right axis."),
             (plots.build_combined_electricity_unit_price_figure, "Supplier and sharing show the energy charge per kWh before tax and fees. The weighted average gives each rate a share based on billed kWh."),
             (plots.build_combined_electricity_all_in_figure, "Invoice amount divided by billed kWh. Includes taxes, fees and adjustments. The combined line uses both invoices."),
         ) if not (supplier.empty and sharing.empty) else []
@@ -135,11 +125,8 @@ def utilities(query):
 def vehicle(query):
     data = load_car_data()
     mode = query.get("view", "overview")
-    if mode == "tasks":
-        return {"tasks": car.vehicle_tasks(data)}
-    if mode not in {"overview", "fueling", "maintenance"}:
+    if mode not in {"overview", "fueling", "maintenance", "tasks"}:
         raise ValueError("Choose a supported vehicle view.")
-    tyres = load_current_tyres()
     return {
         "metrics": car.vehicle_metrics(data),
         "figures": bill_charts((data,),
@@ -147,5 +134,6 @@ def vehicle(query):
             (car._fueling_figure, "Bars show litres purchased. The line shows the amount paid in EUR on the right axis."),
             (car._maintenance_figure, "Monthly sum of recorded service and repair costs since purchase."),
         ),
-        "tables": [table("Tyre details", pd.DataFrame(list(tyres.items()), columns=["Field", "Value"]))],
+        "tasks": car.vehicle_tasks(data),
+        "parts": car.vehicle_parts(load_current_tyres(), load_recorded_parts()),
     }

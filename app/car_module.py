@@ -5,7 +5,7 @@ import re
 import pandas as pd
 import plotly.graph_objects as go
 
-from utils.car_data import CarDataBundle
+from utils.car_data import CarDataBundle, normalize_task_category
 from utils.plot_utils import PALETTE, apply_dashboard_layout
 
 
@@ -20,8 +20,12 @@ def _safe_lookup_merge(frame: pd.DataFrame, lookup: pd.DataFrame, *, on: str, co
             if column not in merged.columns:
                 merged[column] = pd.NA
         return merged
-    merged = frame.drop(columns=[column for column in columns if column in frame.columns], errors="ignore")
-    return merged.merge(lookup[required], on=on, how="left")
+    renamed = {column: f"{column}_lookup" for column in columns}
+    merged = frame.merge(lookup[required].dropna(subset=[on]).rename(columns=renamed), on=on, how="left")
+    for column, lookup_column in renamed.items():
+        values = merged.pop(lookup_column)
+        merged[column] = merged[column].fillna(values) if column in merged else values
+    return merged
 
 
 def _format_km(value: object) -> str:
@@ -248,24 +252,67 @@ def _fueling_insights(fueling: pd.DataFrame) -> dict[str, object]:
     }
 
 
+def vehicle_parts(tyre_record: dict, records: list[dict]) -> list[dict]:
+    tyres = []
+    if isinstance(tyre_record, dict):
+        for tyre in tyre_record.get("tyres") or []:
+            if not isinstance(tyre, dict):
+                continue
+            position = str(tyre.get("Position") or "").strip()
+            tyres.append({
+                "name": f"{position.capitalize()} tyre" if position else "Tyre",
+                "icon": "tyre", "brand": tyre.get("Brand"), "model": tyre.get("Model"),
+                "details": {key: value for key, value in tyre.items() if key not in {"Brand", "Model"}},
+            })
+    parts = []
+    for record in [*tyres, *records]:
+        if not isinstance(record, dict):
+            continue
+        name, brand, model = (str(record.get(key) or "").strip() for key in ("name", "brand", "model"))
+        if not (name and brand and model):
+            continue
+        details = record.get("details")
+        details = [(str(key), str(value).strip()) for key, value in details.items()
+                   if isinstance(value, (str, int, float)) and str(value).strip()] if isinstance(details, dict) else []
+        parts.append({"name": name, "brand": brand, "model": model, "icon": record.get("icon"), "details": details})
+    return parts
+
+
 def vehicle_tasks(data: CarDataBundle, *, today=None) -> list[dict]:
     today = pd.Timestamp(today if today is not None else pd.Timestamp.today()).normalize()
     _, latest_km = _latest_odometer_snapshot(data)
     plan = _safe_lookup_merge(data.plan, data.event_types, on="EventTypeKey", columns=["EventType", "SubType"])
+    ct_expiries = {}
+    for row in data.compliance.to_dict("records"):
+        if normalize_task_category(compliance_type=row.get("ComplianceType")) == "ct_due":
+            date = pd.to_datetime(row.get("date"), errors="coerce")
+            if pd.notna(date):
+                ct_expiries.setdefault(str(row.get("VehicleKey")), []).append(date.normalize())
     tasks = []
     for frame in (plan, data.compliance):
         for row in frame.to_dict("records"):
             if pd.notna(row.get("completed")) and bool(row["completed"]):
                 continue
             is_plan = row["record_type"] == "plan"
-            date = pd.to_datetime(row.get("ForecastDueDate" if is_plan else "date"), errors="coerce")
+            labels = (row.get("SubType"), row.get("EventType")) if is_plan else (row.get("ComplianceType"),)
+            category = normalize_task_category(subtype=labels[0], event_type=labels[-1])
+            if not category:
+                category = normalize_task_category(notes=row.get("Notes"))
+            scheduled = pd.to_datetime(row.get("date"), errors="coerce")
+            date = pd.to_datetime(row.get("ForecastDueDate"), errors="coerce") if is_plan else scheduled
+            if is_plan and category == "ct_due" and pd.notna(scheduled):
+                # The Luxembourg certificate can be renewed in the 56 days before expiry.
+                # A due reminder in that window belongs to the recorded inspection.
+                expiries = ct_expiries.get(str(row.get("VehicleKey")), ())
+                if any(0 <= (expiry - scheduled.normalize()).days <= 56 for expiry in expiries):
+                    continue
+                date = scheduled
             km = pd.to_numeric(row.get("ForecastOdometerKM"), errors="coerce") if is_plan else None
             target = pd.to_numeric(row.get("TriggerOdometerKM"), errors="coerce") if is_plan else None
             trigger = str(row.get("TriggerType", "")).lower()
             overdue = pd.notna(date) and date.normalize() < today
             overdue |= pd.notna(target) and latest_km is not None and latest_km >= target and (
                 "odometer" in trigger or trigger in {"", "<na>", "nan", "none"})
-            labels = (row.get("SubType"), row.get("EventType")) if is_plan else (row.get("ComplianceType"),)
             label = next((str(value) for value in labels if pd.notna(value) and str(value).strip()), "")
             label = {"CTExpiry": "Technical inspection", "InsuranceExpiry": "Renew insurance"}.get(label, label)
             label = re.sub(r"(?<=[a-z])(?=[A-Z])|_", " ", label)
@@ -275,6 +322,8 @@ def vehicle_tasks(data: CarDataBundle, *, today=None) -> list[dict]:
                 "due_date": date.date().isoformat() if pd.notna(date) else None,
                 "odometer_km": round(km) if pd.notna(km) else None,
                 "overdue": bool(overdue),
+                "show_exact_date": category == "ct_due" and bool(overdue),
+                "ct_precheck": category == "ct_precheck",
             })
     return sorted(tasks, key=lambda task: (not task["overdue"], task["due_date"] or "9999", task["task_name"]))
 

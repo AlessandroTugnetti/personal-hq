@@ -90,12 +90,6 @@ for (const tab of utilityTabs.querySelectorAll("button")) {
   };
 }
 
-function selectVehicleView(params) {
-  const control = field("view", "View", {overview: "Overview", tasks: "Tasks"}, params.get("view"));
-  control.querySelector("select").onchange = (event) => openView("vehicle", {view: event.target.value});
-  return control;
-}
-
 function showContracts(contracts, output) {
   if (!contracts.length) return;
   const strip = element("section", undefined, "contract-strip");
@@ -133,9 +127,7 @@ async function showConsumption(data, output, cancelled) {
     chart.setAttribute("aria-busy", String(Boolean(period)));
     try {
       const stale = () => cancelled() || selectedPeriod !== period?.period;
-      const figures = period ? [period.chart, period.exceedance].filter(Boolean) : [];
-      await renderDashboardCharts(chart, figures, stale);
-      if (!stale() && period?.exceedance_message) chart.append(element("p", period.exceedance_message, "muted"));
+      await renderDashboardCharts(chart, period ? [period.chart] : [], stale);
     } catch {
       if (!cancelled()) note("The consumption chart could not load.", true);
     } finally {
@@ -263,9 +255,8 @@ function billActions(kind) {
   return [uploader, downloads({...exports, [kind]: "Export readings"})];
 }
 
-function vehicleActions(view) {
+function vehicleActions() {
   const entries = [downloads({vehicle: "Export vehicle ledger"})];
-  if (view !== "overview") return entries;
   const today = new Date().toLocaleDateString("sv-SE");
   const recordFields = () => [field("date", "Date", "date", today, true), field("odometer_km", "Odometer (km)", "number", "", true)];
   const form = (title, key, fields) => actionForm(title, fields,
@@ -280,27 +271,52 @@ function vehicleActions(view) {
   return entries;
 }
 
-function showTable({title, rows, total}, root) {
-  if (!rows.length) return;
-  const panel = element("details", undefined, "card data");
-  panel.append(element("summary", `${title} (${total.toLocaleString()})`));
-  if (total > rows.length) panel.append(element("p", `Showing the first ${rows.length} records`, "muted"));
-  const wrap = element("div", undefined, "table-scroll");
-  const table = element("table");
-  const columns = Object.keys(rows[0]);
-  const header = table.createTHead().insertRow();
-  for (const column of columns) header.append(element("th", column.replaceAll("_", " ")));
-  const body = table.createTBody();
-  for (const row of rows) {
-    const tr = body.insertRow();
-    for (const column of columns) {
-      const value = row[column];
-      tr.insertCell().textContent = value == null ? "" : String(value);
+const partIcons = {tyre: "🛞", light: "💡", battery: "🔋", filter: "▤", generic: "🔧"};
+
+function showParts(parts, root) {
+  if (!parts.length) return;
+  const section = element("section", undefined, "vehicle-parts");
+  section.append(element("h2", "Vehicle parts"));
+  const tiles = element("div", undefined, "part-tiles");
+  for (const part of parts) {
+    const tile = element("details", undefined, "card part-tile");
+    const summary = element("summary");
+    const icon = element("span", partIcons[part.icon] ?? partIcons.generic, "part-icon");
+    icon.setAttribute("aria-hidden", "true");
+    const title = element("span", undefined, "part-title");
+    title.append(element("strong", part.name), element("span", `${part.brand} · ${part.model}`));
+    summary.append(icon, title);
+    const details = element("dl");
+    for (const [key, value] of [["Brand", part.brand], ["Model", part.model], ...part.details]) {
+      const row = element("div");
+      row.append(element("dt", key), element("dd", value));
+      details.append(row);
     }
+    tile.append(summary, details);
+    tiles.append(tile);
   }
-  wrap.append(table);
-  panel.append(wrap);
-  root.append(panel);
+  section.append(tiles);
+  root.append(section);
+}
+
+function ctPrecheck() {
+  const checklist = element("details", undefined, "ct-checklist");
+  checklist.append(element("summary", "Pre-check checklist"));
+  const list = element("ul");
+  for (const check of [
+    "Gather the registration, current insurance, and applicable inspection, tax and conformity documents.",
+    "Check tyre pressure, tread depth and visible wear.",
+    "Test dipped and main beams, position lights, indicators, brake lights and hazard lights.",
+    "Fasten every seat belt and put the warning triangle and reflective vest on the front passenger seat.",
+    "Check the horn, windscreen and mirrors. Test the front and rear wipers and washers.",
+    "Check for excessive exhaust smoke or unusual exhaust noise.",
+  ]) list.append(element("li", check));
+  const guide = element("a", "SNCT inspection guide");
+  guide.href = "https://snct.lu/preparer-son-controle-technique/";
+  guide.rel = "noreferrer";
+  guide.target = "_blank";
+  checklist.append(list, guide);
+  return checklist;
 }
 
 function showTasks(tasks, root) {
@@ -315,7 +331,8 @@ function showTasks(tasks, root) {
     check.type = "checkbox";
     check.setAttribute("aria-label", `Complete ${task.task_name}`);
     const info = element("div", undefined, "task-info");
-    const details = [task.due_date ? monthLabel(task.due_date) : "Date pending"];
+    const date = task.due_date ? monthLabel(task.due_date) : "Date pending";
+    const details = [task.show_exact_date && task.due_date ? `${date} ${task.due_date.slice(8, 10)}` : date];
     if (task.odometer_km != null) details.push(`${amountFormat.format(task.odometer_km)} km`);
     if (task.overdue) details.push("Overdue");
     info.append(element("strong", task.task_name), element("span", details.join(" · ")));
@@ -336,9 +353,15 @@ function showTasks(tasks, root) {
     };
     row.append(check, info);
     item.append(row);
+    if (task.ct_precheck) item.append(ctPrecheck());
     list.append(item);
   }
-  panel.append(list);
+  const scroll = element("div", undefined, "task-scroll");
+  scroll.tabIndex = 0;
+  scroll.setAttribute("role", "region");
+  scroll.setAttribute("aria-label", "Open vehicle tasks");
+  scroll.append(list);
+  panel.append(scroll);
   root.append(panel);
 }
 
@@ -348,7 +371,7 @@ async function display() {
   const params = new URLSearchParams(query);
   const next = section === "vehicle" ? "vehicle" : "utilities";
   const vehicle = next === "vehicle";
-  if (vehicle) params.set("view", params.get("view") === "tasks" ? "tasks" : "overview");
+  if (vehicle) params.delete("view");
   else params.set("kind", params.get("kind") === "gas" ? "gas" : "electricity");
   if (next !== current || params.get("kind") !== activeParams?.get("kind")) selectedPeriod = undefined;
   current = next;
@@ -370,11 +393,9 @@ async function display() {
   for (const tab of utilityTabs.querySelectorAll("button")) {
     tab.setAttribute("aria-pressed", String(tab.dataset.kind === params.get("kind")));
   }
-  const key = [current, vehicle && params.get("view")].join("/");
-  if (key !== controlKey) {
-    controlKey = key;
-    byId("controls").replaceChildren(...(vehicle ? [selectVehicleView(params)] : []));
-    byId("actions").replaceChildren(...(vehicle ? vehicleActions(params.get("view")) : []));
+  if (current !== controlKey) {
+    controlKey = current;
+    byId("actions").replaceChildren(...(vehicle ? vehicleActions() : []));
   }
   const output = byId("output");
   clearDashboardCharts(output);
@@ -404,6 +425,8 @@ async function display() {
       showTiles(tiles, data.metrics);
       output.append(tiles);
     }
+    if (data.parts) showParts(data.parts, output);
+    if (data.tasks) showTasks(data.tasks, output);
     const figures = (data.figures ?? []).filter((figure) => figure.series.length);
     if (figures.length) {
       const grid = element("div", undefined, "charts-grid");
@@ -411,8 +434,6 @@ async function display() {
       await renderDashboardCharts(grid, figures, cancelled);
     }
     if (cancelled()) return;
-    for (const table of data.tables ?? []) showTable(table, output);
-    if (data.tasks) showTasks(data.tasks, output);
     byId("chart-status").textContent = "Records loaded.";
   } catch (error) {
     if (!cancelled()) note(error.message, true);

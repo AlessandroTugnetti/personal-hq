@@ -106,7 +106,6 @@ form { display: flex; flex-wrap: wrap; gap: .7rem; align-items: end; }
 #utility-tabs { display: flex; width: max-content; }
 #utility-tabs .chart-tab { min-height: 40px; padding: .35rem .85rem; }
 #utility-tabs .chart-tab[aria-pressed="true"] { color: var(--text); background: var(--control-bg); }
-#controls label { display: flex; align-items: center; gap: .55rem; }
 #range-error { margin: 0; }
 details > form { margin-top: .75rem; }
 summary { cursor: pointer; font-weight: 580; }
@@ -151,15 +150,30 @@ input[type=file] { width: min(22rem, 100%); }
 .consumption-peaks-title { color: #bfcde0; font-weight: 600; }
 .consumption-peak { display: flex; justify-content: space-between; gap: .4rem; font-variant-numeric: tabular-nums; }
 .consumption-peak strong { color: var(--text); }
-.data { margin-top: var(--space-3); }
-.table-scroll { overflow: auto; max-height: 36rem; }
-table { border-collapse: collapse; width: 100%; margin-top: .65rem; font-size: .875rem; text-align: start; }
-td, th { padding: .54rem .68rem; border-bottom: 1px solid var(--border-color); min-width: 5rem; }
-th { position: sticky; top: 0; text-align: start; background: var(--bg-surface-secondary); }
-tbody tr:nth-child(even) { background: var(--bg-surface-secondary); }
+.vehicle-parts { margin-top: var(--space-4); }
+.vehicle-parts h2 { margin: 0 0 .65rem; }
+.part-tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 14rem), 1fr)); gap: .75rem; align-items: start; }
+.part-tile { padding: .85rem 1rem; }
+.part-tile summary { position: relative; display: flex; align-items: center; gap: .75rem; padding-inline-end: 1.3rem; list-style: none; }
+.part-tile summary::-webkit-details-marker { display: none; }
+.part-tile summary::after { content: "▾"; color: var(--text-secondary); position: absolute; inset-inline-end: 0; }
+.part-tile[open] summary::after { transform: rotate(180deg); }
+.part-tile:hover, .part-tile[open] { border-color: #43897f; }
+.part-icon { display: grid; place-items: center; width: 2.35rem; height: 2.35rem; flex: 0 0 auto; border-radius: .65rem; background: #25384a; font-size: 1.25rem; }
+.part-title { display: grid; gap: .22rem; overflow-wrap: anywhere; }
+.part-title span, .part-tile dt { color: var(--text-secondary); font-size: .82rem; }
+.part-tile dl { margin: .75rem 0 0; }
+.part-tile dl div { display: grid; grid-template-columns: minmax(0, 2fr) minmax(0, 3fr); gap: .5rem; padding: .36rem 0; border-top: 1px solid var(--border-color); }
+.part-tile dd { margin: 0; font-size: .84rem; overflow-wrap: anywhere; }
+.task-scroll { max-height: 24rem; overflow: auto; scrollbar-gutter: stable; }
+.ct-checklist { margin: 0 0 .75rem 1.9rem; color: var(--text-secondary); font-size: .875rem; }
+.ct-checklist summary { color: #67dfbf; }
+.ct-checklist ul { padding-inline-start: 1.25rem; margin: .65rem 0; }
+.ct-checklist ul li + li { margin-top: .28rem; }
+.ct-checklist a { color: #8ceacf; }
 .task { display: flex; align-items: center; justify-content: space-between; gap: .75rem; padding: .75rem 0; }
 .task-list { list-style: none; margin: 0; padding: 0; }
-.task-list li + li { border-top: 1px solid var(--border-color); }
+.task-list > li + li { border-top: 1px solid var(--border-color); }
 .task { justify-content: flex-start; cursor: pointer; color: #f1f5f9; }
 .task.overdue { color: #ffa3a9; }
 .task input[type="checkbox"] { width: 1.15rem; height: 1.15rem; margin: 0; flex: 0 0 auto; accent-color: #41d9b6; }
@@ -182,7 +196,6 @@ tbody tr:nth-child(even) { background: var(--bg-surface-secondary); }
 .chart-title:hover, .chart-title:focus-visible { background: transparent; color: #fff; }
 .chart-glossary { display: none; position: absolute; z-index: 4; top: 100%; inset-inline-start: 0; max-width: min(100%, 27rem); border: 1px solid #35445a; border-radius: .5rem; background: #182536; padding: .65rem .8rem; margin-top: .3rem; color: #edf2f7; font-size: .875rem; font-weight: 400; line-height: 1.45; }
 .chart-title:is(:hover, :focus) + .chart-glossary, .chart-glossary:hover { display: block; }
-.comparison-chart .chart-card + .chart-card { margin-top: var(--space-4); }
 
 .lock-screen { min-height: 100dvh; display: grid; place-items: center; padding: 1.5rem; }
 .lock-card { width: min(100%, 30rem); text-align: center; padding: 2rem; }

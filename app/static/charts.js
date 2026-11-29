@@ -91,8 +91,13 @@ async function renderDashboardCharts(container, figures, cancelled) {
         type: "value", name: axis, nameTextStyle: {color: "#a9b7c8"},
         axisLabel: {color: "#a9b7c8"},
         splitLine: {show: index === 0, lineStyle: {color: "#29384c"}},
+        min: figure.comparison ? 0 : undefined,
       })),
       series: figure.series.map((series, index) => ({
+        markLine: series.reference && figure.categories.length === 1 ? {
+          data: [{yAxis: series.points[0]}], silent: true, symbol: "none", label: {show: false},
+          lineStyle: {type: "dashed", opacity: series.opacity ?? 1},
+        } : undefined,
         z: series.reference ? 1 : 3,
         name: series.name, type: series.type, data: series.points,
         yAxisIndex: series.axis ?? 0, stack: series.stack ?? undefined,
@@ -100,7 +105,7 @@ async function renderDashboardCharts(container, figures, cancelled) {
         showSymbol: false,
         lineStyle: {
           width: series.reference ? 1 : index === 0 ? 3 : 2,
-          type: series.reference || (figure.comparison && index > 0) ? "dashed" : "solid",
+          type: series.reference || series.dashed ? "dashed" : "solid",
           opacity: series.opacity ?? 1,
         },
         areaStyle: figure.comparison && index === 0 ? {opacity: 0.12} : undefined,

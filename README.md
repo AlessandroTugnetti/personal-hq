@@ -47,7 +47,13 @@ Use a private browser profile in your operating system account. If you need to r
 | Invoices | Open the corresponding meter under **Utilities** and select a PDF invoice. The parsers cover specific text-based invoice layouts. A scanned invoice may need OCR and a different layout may need a new parser. |
 | Vehicle | Open **Vehicle** to log refueling and maintenance or update task completion. Import an existing profile, history, or plan using the CSV importer below. |
 
-Vehicle tasks display their effective due month and odometer when known. The dashboard estimates when mileage thresholds will be reached from up to six recent fueling dates. Calendar-only deadlines keep their original dates. Tasks governed by both triggers use whichever comes first. Checking a task records its completion in the local ledger. Vehicle purchase amounts are excluded from maintenance and running costs.
+The Vehicle screen includes charts, vehicle parts and open tasks. Tasks display their effective due month and odometer when known. The expired technical inspection shows its full recorded date, and each CT pre-check includes a preparation checklist. The dashboard estimates when mileage thresholds will be reached from up to six recent fueling dates. Calendar-only deadlines keep their original dates. Tasks governed by both triggers use whichever comes first. Checking a task records its completion in the local ledger. Vehicle purchase amounts are excluded from maintenance and running costs.
+
+Parts appear when a brand and model are recorded. The app reads tyre fitment from `c3/current_tyres.json` inside the private data directory, using entries in the `tyres` array with `Position`, `Brand`, `Model`, and optional fields such as `Size`. To add other components, create `c3/current_parts.json` in the same directory with records like the following. Use `light`, `battery`, `filter` or `tyre` for a matching icon.
+
+```json
+[{"name": "Air filter", "brand": "Example", "model": "AF-100", "icon": "filter", "details": {"Specification": "Example specification"}}]
+```
 
 ### Import existing records
 
