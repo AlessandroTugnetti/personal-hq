@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from contextlib import closing, contextmanager
+from collections import defaultdict
 from datetime import date, datetime
 from decimal import Decimal, InvalidOperation
 from hashlib import sha256
@@ -321,4 +322,83 @@ def overview(query):
         "positions": sorted(positions, key=lambda row: Decimal(row["value"]), reverse=True),
         "requests": [{"day": day, **row} for day, entries in requests for row in json.loads(entries)],
         "figures": figures, "priced_funds": len({isin for isin, _ in plotted}),
+    }
+
+
+def portfolio_overview(bank_movements):
+    """Combine reported values and documented cash flows across providers."""
+    with ledger() as db:
+        statement = None if db is None else db.execute(
+            "SELECT day, positions FROM statements ORDER BY day DESC LIMIT 1").fetchone()
+        pension = [] if db is None or not db.execute(
+            "SELECT 1 FROM sqlite_master WHERE name = 'pension_statements'").fetchone() else db.execute(
+            "SELECT day, value, contribution FROM pension_statements ORDER BY day").fetchall()
+
+    sources = {
+        "copernico": ("Copernico SIM", statement[0] if statement else None,
+                      sum((Decimal(row["value"]) for row in json.loads(statement[1])), Decimal(0))
+                      if statement else None),
+        "pension": ("Pension plan", pension[-1][0] if pension else None,
+                    Decimal(pension[-1][1]) if pension else None),
+    }
+    pension_flows = [(day, Decimal(amount)) for day, _, amount in pension]
+    unmatched_pension = pension_flows.copy()
+    movements = [("pension", day, amount, "Pension statement") for day, amount in pension_flows if amount]
+    for provider, day, cents in bank_movements:
+        amount = Decimal(cents) / 100
+        if provider == "pension" and amount > 0:
+            matching = [(abs((date.fromisoformat(day) - date.fromisoformat(booked)).days), index)
+                        for index, (booked, contribution) in enumerate(unmatched_pension) if amount == contribution]
+            if matching:
+                days, index = min(matching)
+                if days <= 7:
+                    unmatched_pension.pop(index)
+                    continue
+        movements.append((provider, day, amount, "Bank transaction"))
+
+    total = sum((value for _, _, value in sources.values() if value is not None), Decimal(0))
+    invested = defaultdict(Decimal)
+    withdrawn = defaultdict(Decimal)
+    monthly = defaultdict(lambda: [Decimal(0), Decimal(0)])
+    for provider, day, amount, _ in movements:
+        if amount > 0:
+            invested[provider] += amount
+            monthly[day[:7]][0] += amount
+        else:
+            withdrawn[provider] -= amount
+            monthly[day[:7]][1] -= amount
+    figures = []
+    if monthly:
+        first, last = min(monthly), max(monthly)
+        month = date.fromisoformat(first + "-01")
+        timeline, deposits, withdrawals, net = [], [], [], []
+        balance = Decimal(0)
+        while month.isoformat()[:7] <= last:
+            timeline.append(month.isoformat())
+            deposit, withdrawal = monthly.get(month.isoformat()[:7], (Decimal(0), Decimal(0)))
+            balance += deposit - withdrawal
+            deposits.append(float(deposit))
+            withdrawals.append(-float(withdrawal))
+            net.append(float(balance))
+            month = date(month.year + (month.month == 12), month.month % 12 + 1, 1)
+        flow = go.Figure(layout=dict(title="Investment cash flows", yaxis_title="Monthly EUR",
+            yaxis2={"title": "Cumulative EUR"}, barmode="relative", meta={
+            "glossary": "Contributions add to invested capital. Withdrawals reduce it. The line accumulates recorded contributions minus withdrawals. Fund price changes and order requests are excluded."}))
+        flow.add_bar(name="Invested", x=timeline, y=deposits)
+        flow.add_bar(name="Withdrawn", x=timeline, y=withdrawals)
+        flow.add_scatter(name="Cumulative net invested", x=timeline, y=net, mode="lines", yaxis="y2")
+        figures.append(flow)
+
+    return {
+        "total": str(total) if any(day for _, day, _ in sources.values()) else None,
+        "invested": str(sum(invested.values())),
+        "withdrawn": str(sum(withdrawn.values())),
+        "sources": [dict(provider=provider, name=name, day=day, value=str(value) if value is not None else None,
+                         weight=float(100 * value / total) if value is not None and total else None,
+                         invested=str(invested[provider]), withdrawn=str(withdrawn[provider]),
+                         movement_count=sum(movement[0] == provider for movement in movements))
+                    for provider, (name, day, value) in sources.items()],
+        "movements": [dict(provider=sources[provider][0], day=day, amount=str(amount), evidence=evidence)
+                      for provider, day, amount, evidence in sorted(movements, key=lambda row: row[1], reverse=True)],
+        "figures": figures,
     }

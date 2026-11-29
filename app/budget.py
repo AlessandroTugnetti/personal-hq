@@ -1,0 +1,335 @@
+"""Reconcile and organize EUR bank transactions in the owner's local ledger."""
+from __future__ import annotations
+
+from collections import Counter, defaultdict
+from contextlib import closing, contextmanager
+from datetime import date, datetime
+from decimal import Decimal
+from hashlib import sha256
+from io import StringIO
+import csv
+import json
+import re
+import sqlite3
+import unicodedata
+
+import plotly.graph_objects as go
+
+from app.investments import pdf_pages
+from config.settings import load_settings
+
+UNCATEGORIZED = "Uncategorized"
+TRANSFER = "Transfer between own accounts"
+PENSION = "Investment · S-Pension"
+COPERNICO = "Investment · Copernico SIM"
+INVESTMENTS = {PENSION: "pension", COPERNICO: "copernico"}
+COMMON = (UNCATEGORIZED, TRANSFER, *INVESTMENTS)
+INCOME = (*COMMON, "Salary", "Housing assistance", "Tax refund", "Reimbursements",
+          "Gifts and support", "Interest", "Other income")
+EXPENSES = (*COMMON, "Housing", "Utilities", "Groceries", "Dining and canteen", "Transport",
+            "Health", "Education", "Shopping", "Subscriptions", "Cash withdrawal",
+            "Bank fees", "Tax and government", "Gifts and support", "Other expenses")
+STAMP = r"\d{2}\.\d{2}\.\d{4}"
+IBAN = r"LU\d{2}(?: ?[A-Z0-9]{4}){4}"
+PERIOD = re.compile(rf"Date Libellé Extrait \d+ : ({STAMP}) - ({STAMP}) Date valeur Montant en EUR")
+ACCOUNT = re.compile(rf"COMPTE .+ EN EUR : IBAN ({IBAN})")
+CONTINUATION = re.compile(rf"Date Libellé \(Suite\) Compte : IBAN ({IBAN}) Date valeur Montant en EUR")
+MONEY = r"(\d+(?:[ .]\d{3})*,\d{2})([+-])"
+BALANCE = re.compile(rf"(Ancien|Nouveau) Solde {MONEY}")
+TRANSACTION = re.compile(rf"(\d{{2}}\.\d{{2}}\.\d{{2}}) (.+?) \d{{2}}\.\d{{2}}\.\d{{2}} {MONEY}")
+CSV_AMOUNT = re.compile(r"[+-]?\d{1,12}(?:\.\d{1,2})?")
+
+
+def digest(*parts):
+    return sha256(json.dumps(parts, ensure_ascii=False).encode()).hexdigest()
+
+
+def normalized(text):
+    text = unicodedata.normalize("NFKD", text.upper())
+    return " ".join("".join(char if char.isalnum() else " " for char in text
+                            if not unicodedata.combining(char)).split())
+
+
+def account_identity(text, bank="Bank account"):
+    text = " ".join(text.split())
+    if not text or len(text) > 120:
+        raise ValueError("Enter a short account label or a Luxembourg IBAN.")
+    compact = text.replace(" ", "").upper()
+    if re.fullmatch(IBAN, compact):
+        return digest("iban", compact), f"{bank} · •••• {compact[-4:]}"
+    return digest("label", text.casefold()), text
+
+
+def cents_fr(amount, sign):
+    return int(re.sub(r"\D", "", amount)) * (-1 if sign == "-" else 1)
+
+
+def classify(description, memo, amount, holder):
+    label = normalized(description)
+    purpose = normalized(memo)
+    text = f"{label} {purpose}"
+    if "SOUSCRIPTIONS PREVOYANCE VIEILLESSE" in text or "PLAN PREV VIEILLESSE" in text:
+        return PENSION, "Pension contribution or withdrawal"
+    if "COPERNICO SIM" in text:
+        return COPERNICO, "Copernico investment movement"
+    if "VIREMENT ENTRE COMPTES" in label:
+        return TRANSFER, "Bank-labeled own-account transfer"
+    if amount > 0:
+        if "AIDES LOGEMENT" in text:
+            return "Housing assistance", "State housing assistance"
+        if "RECETTES DES CONTRIBUTIONS" in label and re.search(r"\b(IMPOT|REMBOURSEMENT)\b", purpose):
+            return "Tax refund", "Tax administration refund"
+        if re.search(r"\b(SALAIRE|PAYROLL)\b", purpose):
+            return "Salary", "Payment memo identifies wages"
+        if label == "VERSEMENT" or label.startswith("VERSEMENT ESPECES"):
+            return UNCATEGORIZED, "Deposit source unclear"
+        if "RECETTES DES CONTRIBUTIONS" in label:
+            return UNCATEGORIZED, "Tax administration credit"
+    else:
+        if label == "ARRETE DE COMPTE":
+            return "Bank fees", "Bank account settlement"
+        if label.startswith("RETRAIT") and "ESPECES" in label:
+            return "Cash withdrawal", "Cash use unknown"
+        if "POLICE" in label and ("SNAT" in label or "GRAND DUCALE" in label):
+            return "Tax and government", "Police or government payment"
+        if "RESTOPOLIS" in text:
+            return "Dining and canteen", "Restopolis"
+        if re.search(r"\b(LOYER|RENT)\b", purpose):
+            return "Housing", "Payment memo identifies rent"
+    if holder and all(re.search(rf"\b{re.escape(word)}\b", label) for word in holder.split()):
+        return UNCATEGORIZED, "Possible own-account transfer"
+    if any(name in label for name in ("RAPYD", "AION", "MANGOPAY", "CUSTOM HOUSE", "N26")):
+        return UNCATEGORIZED, "Bank or payment intermediary"
+    if label.startswith("VIREMENT"):
+        return UNCATEGORIZED, "Transfer purpose unclear"
+    return UNCATEGORIZED, "Purpose unclear"
+
+
+def statement_rows(content):
+    """Read current-account tables, ignoring notices and reconciling every statement."""
+    periods = {}
+    active = None
+    for page_no, page in enumerate(pdf_pages(content), start=1):
+        header = next((line for line in page if line.startswith("Date Libellé ")), "")
+        if not header:
+            continue
+        primary = PERIOD.fullmatch(header)
+        continuation = CONTINUATION.fullmatch(header)
+        if primary:
+            if active is not None:
+                raise ValueError(f"A statement before page {page_no} has no closing balance.")
+            iban = next((match[1] for line in page if (match := ACCOUNT.fullmatch(line))), None)
+            if iban is None:
+                raise ValueError(f"No EUR account identifier was found on page {page_no}.")
+            account, name = account_identity(iban, "Spuerkeess")
+            start, end = (datetime.strptime(value, "%d.%m.%Y").date().isoformat() for value in primary.groups())
+            if start > end:
+                raise ValueError(f"Invalid statement period on page {page_no}.")
+            holder = next((normalized(line.partition(":")[2])
+                           for line in page if line.startswith("TITULAIRE :")), "")
+            active = ((account, name, start, end), holder, [])
+            opening = None
+        elif continuation:
+            if active is None or account_identity(continuation[1])[0] != active[0][0]:
+                raise ValueError(f"The continuation on page {page_no} has no matching statement.")
+        else:
+            raise ValueError(f"The account table on page {page_no} could not be read.")
+
+        period, holder, rows = active
+        for line in page[page.index(header) + 1:]:
+            balance = BALANCE.fullmatch(line)
+            if balance:
+                value = cents_fr(*balance.groups()[1:])
+                if balance[1] == "Ancien":
+                    if not primary or opening is not None or rows:
+                        raise ValueError(f"Unexpected opening balance on page {page_no}.")
+                    opening = value
+                    continue
+                if opening is None or opening + sum(row[3] for row in rows) != value:
+                    raise ValueError(f"The statement ending on page {page_no} does not reconcile.")
+                if periods.setdefault(period, rows) != rows:
+                    raise ValueError(f"Conflicting tables for the statement ending on page {page_no}.")
+                active = None
+                break
+            if re.match(r"^\d{2}\.\d{2}\.\d{2}\b", line):
+                match = TRANSACTION.fullmatch(line)
+                if not match or opening is None:
+                    raise ValueError(f"A transaction on page {page_no} could not be read.")
+                day = datetime.strptime(match[1], "%d.%m.%y").date().isoformat()
+                if not period[2] <= day <= period[3]:
+                    raise ValueError(f"A transaction falls outside the statement period on page {page_no}.")
+                rows.append([day, match[2], "", cents_fr(match[3], match[4]), holder])
+            elif rows and re.match(r"^Communication\s*:", line):
+                rows[-1][2] = line.partition(":")[2].strip()
+    if active is not None:
+        raise ValueError("The final account statement has no closing balance.")
+    if not periods:
+        raise ValueError("Choose a text-based Spuerkeess EUR bank statement PDF.")
+    return periods
+
+
+def csv_rows(content):
+    reader = csv.DictReader(StringIO(content.decode("utf-8-sig")))
+    if not {"account", "date", "description", "amount"} <= set(reader.fieldnames or ()):
+        raise ValueError("CSV headers must include account, date, description and amount.")
+    periods = defaultdict(list)
+    for line, row in enumerate(reader, start=2):
+        account, name = account_identity(row["account"] or "")
+        day = row["date"] or ""
+        description = " ".join((row["description"] or "").split())
+        amount = row["amount"] or ""
+        if (date.fromisoformat(day).isoformat() != day or not description or len(description) > 500
+                or not CSV_AMOUNT.fullmatch(amount) or (row.get("currency") or "EUR") != "EUR"):
+            raise ValueError(f"Invalid date, description, or signed EUR amount on CSV line {line}.")
+        periods[account, name, day, day].append([day, description, "", int(Decimal(amount) * 100), ""])
+    if not periods:
+        raise ValueError("The CSV does not contain any transactions.")
+    return periods
+
+
+@contextmanager
+def ledger(*, write=False):
+    folder = load_settings().paths.data_dir / "budget"
+    path = folder / "ledger.sqlite3"
+    if not write and not path.exists():
+        yield None
+        return
+    if write:
+        folder.mkdir(mode=0o700, parents=True, exist_ok=True)
+        path.touch(mode=0o600, exist_ok=True)
+    with closing(sqlite3.connect(path)) as db, db:
+        db.row_factory = sqlite3.Row
+        if write:
+            db.executescript("""
+                BEGIN IMMEDIATE;
+                CREATE TABLE IF NOT EXISTS accounts (id TEXT PRIMARY KEY, name TEXT NOT NULL);
+                CREATE TABLE IF NOT EXISTS periods (
+                    account TEXT NOT NULL, first_day TEXT NOT NULL, last_day TEXT NOT NULL,
+                    PRIMARY KEY (account, first_day, last_day)
+                );
+                CREATE TABLE IF NOT EXISTS transactions (
+                    id TEXT PRIMARY KEY, account TEXT NOT NULL, day TEXT NOT NULL,
+                    description TEXT NOT NULL, memo TEXT NOT NULL, cents INTEGER NOT NULL,
+                    group_id TEXT NOT NULL, suggestion TEXT NOT NULL, reason TEXT NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS categories (group_id TEXT PRIMARY KEY, category TEXT NOT NULL);
+            """)
+        else:
+            db.execute("BEGIN")
+            if not db.execute("SELECT 1 FROM sqlite_master WHERE name = 'transactions'").fetchone():
+                yield None
+                return
+        yield db
+
+
+def save_import(periods):
+    with ledger(write=True) as db:
+        before = db.execute("SELECT COUNT(*) FROM transactions").fetchone()[0]
+        for (account, name, first, last), rows in periods.items():
+            db.execute("INSERT OR IGNORE INTO accounts VALUES (?, ?)", (account, name))
+            db.execute("INSERT OR IGNORE INTO periods VALUES (?, ?, ?)", (account, first, last))
+            duplicates = Counter()
+            for day, description, memo, cents, holder in rows:
+                if cents == 0:
+                    continue
+                identity = (day, description.casefold(), memo.casefold(), cents)
+                duplicates[identity] += 1
+                suggestion, reason = classify(description, memo, cents, holder)
+                group = digest(account, normalized(description), normalized(memo), cents > 0, suggestion, reason)
+                db.execute("INSERT OR IGNORE INTO transactions VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                           (digest(account, identity, duplicates[identity]), account, day,
+                            description, memo, cents, group, suggestion, reason))
+        count = db.execute("SELECT COUNT(*) FROM transactions").fetchone()[0] - before
+    return f"Imported {count} new bank transactions."
+
+
+def import_pdf(content):
+    return save_import(statement_rows(content))
+
+
+def import_csv(content):
+    return save_import(csv_rows(content))
+
+
+def set_category(group, category):
+    with ledger(write=True) as db:
+        row = db.execute("SELECT cents FROM transactions WHERE group_id = ? LIMIT 1", (group,)).fetchone()
+        if row is None or category not in (INCOME if row[0] > 0 else EXPENSES):
+            raise ValueError("Choose an existing transaction group and an available category.")
+        db.execute("INSERT INTO categories VALUES (?, ?) ON CONFLICT(group_id) DO UPDATE SET category = excluded.category",
+                   (group, category))
+
+
+ROWS = """SELECT t.*, COALESCE(c.category, t.suggestion) AS category
+          FROM transactions t LEFT JOIN categories c ON c.group_id = t.group_id"""
+
+
+def investment_movements():
+    with ledger() as db:
+        rows = [] if db is None else db.execute(ROWS + " ORDER BY t.day, t.id").fetchall()
+    return [(INVESTMENTS[row["category"]], row["day"], -row["cents"])
+            for row in rows if row["category"] in INVESTMENTS]
+
+
+def statement_months(first, last):
+    cursor = date.fromisoformat(first).replace(day=1)
+    while cursor.isoformat() <= last:
+        yield cursor.isoformat()[:7]
+        cursor = date(cursor.year + (cursor.month == 12), cursor.month % 12 + 1, 1)
+
+
+def overview(query):
+    account = query.get("account") or ""
+    month = query.get("month") or ""
+    with ledger() as db:
+        accounts = [] if db is None else [dict(row) for row in db.execute("SELECT * FROM accounts ORDER BY name, id")]
+        if account and all(item["id"] != account for item in accounts):
+            raise ValueError("Unknown account.")
+        params = (account, account)
+        periods = [] if db is None else db.execute(
+            "SELECT first_day, last_day FROM periods WHERE (? = '' OR account = ?)", params).fetchall()
+        rows = [] if db is None else db.execute(
+            ROWS + " WHERE (? = '' OR t.account = ?) ORDER BY t.day DESC, t.id", params).fetchall()
+
+    months = {month for period in periods for month in statement_months(*period)}
+    monthly = {month: [0, 0] for month in sorted(months)}
+    month = month or max(months, default="")
+    if month and month not in months:
+        raise ValueError("Choose a month with bank records.")
+    names = {item["id"]: item["name"] for item in accounts}
+    breakdown = defaultdict(lambda: [0, 0])
+    groups = {}
+    for row in rows:
+        cents, category, day = row["cents"], row["category"], row["day"]
+        direction = 0 if cents > 0 else 1
+        stamp = day[:7]
+        if category != TRANSFER and category not in INVESTMENTS:
+            monthly[stamp][direction] += abs(cents)
+            if stamp == month:
+                breakdown[category][direction] += abs(cents)
+        group = groups.setdefault(row["group_id"], dict(id=row["group_id"], label=row["description"],
+            account=names[row["account"]], category=category, direction="income" if cents > 0 else "expense",
+            reason=row["reason"], rows=[], total=0))
+        group["total"] += abs(cents)
+        group["rows"].append(dict(day=day, amount=cents / 100, memo=row["memo"], description=row["description"]))
+    groups = sorted(groups.values(), key=lambda group: (-group["total"], group["label"]))
+    for group in groups:
+        group["total"] /= 100
+    figures = []
+    if monthly:
+        x = [f"{stamp}-01" for stamp in monthly]
+        trend = go.Figure(layout=dict(title="Monthly income and expenses", yaxis_title="EUR",
+            yaxis2={"title": "Expenses / income (%)"}, barmode="group",
+            meta={"glossary": "Booked amounts by month. Transfers between owned accounts and investment movements are excluded. Uncategorized transactions are included until reviewed. The line shows expenses as a percentage of income and is blank when income is zero."}))
+        trend.add_bar(name="Income", x=x, y=[income / 100 for income, _ in monthly.values()])
+        trend.add_bar(name="Expenses", x=x, y=[expenses / 100 for _, expenses in monthly.values()])
+        trend.add_scatter(name="Expenses / income", x=x, mode="lines", yaxis="y2",
+                          y=[100 * expenses / income if income else None for income, expenses in monthly.values()])
+        figures.append(trend)
+    income, expenses = monthly.get(month, [0, 0])
+    return dict(accounts=accounts, account=account, months=list(reversed(monthly)), month=month,
+                income=income / 100, expenses=expenses / 100, net=(income - expenses) / 100,
+                ratio=100 * expenses / income if income else None,
+                breakdown=[dict(category=category, income=earned / 100, expenses=spent / 100)
+                           for category, (earned, spent) in sorted(breakdown.items(), key=lambda pair: -sum(pair[1]))],
+                categories={"income": INCOME, "expense": EXPENSES}, groups=groups, figures=figures)

@@ -1,6 +1,6 @@
 # Personal HQ
 
-A self-hosted browser app for Leneda electricity and gas, utility bills, vehicle records, and investments with Copernico SIM and Spuerkeess S-Pension. It includes year-over-year consumption cards, invoice imports, and CSV exports. The [al-folio project site](https://alessandrotugnetti.github.io/personal-hq/) carries the setup guide and opens the dashboard running on your computer. Each installation stores its credentials and records on its own host.
+A self-hosted browser app for Leneda electricity and gas, utility bills, vehicle records, investments, and household budgeting. It includes year-over-year consumption cards, invoice imports, and CSV exports. The [al-folio project site](https://alessandrotugnetti.github.io/personal-hq/) carries the setup guide and opens the dashboard running on your computer. Each installation stores its credentials and records on its own host.
 
 ## Install
 
@@ -46,7 +46,8 @@ Use a private browser profile in your operating system account. If you need to r
 | Leneda | In `.env`, set `LENEDA_API_KEY`, `LENEDA_ENERGY_ID`, and the metering point for electricity and/or gas. Set `LENEDA_COMPANY_ID` when needed. The example lists the default time zone, start date, and gas OBIS codes. Restart the dashboard and click **Refresh readings**. |
 | Invoices | Open the corresponding meter under **Utilities** and select a PDF invoice. The parsers cover specific text-based invoice layouts. A scanned invoice may need OCR and a different layout may need a new parser. |
 | Vehicle | Open **Vehicle** to log refueling and maintenance or update task completion. Import an existing profile, history, or plan using the CSV importer below. |
-| Investments | Open **Investments** to import a Copernico position statement or order request PDF, then import dated NAVs to chart each fund's performance. |
+| Investments | Use **Overview** for reported values and cash movements by provider. The provider tabs import statements and show fund performance. |
+| Budget | Import bank statements or transaction CSVs, view monthly cash flow, and review uncertain categories. |
 
 The Vehicle screen includes charts, vehicle parts and open tasks. In **Fueling history**, choose litres, amount paid or price per litre. New refueling entries update the average days between refuels, refuels per month and estimated consumption from recorded litres and odometer readings. Part details open in a dialog. Tasks display their effective due month and odometer when known. The expired technical inspection shows its full recorded date, and each CT pre-check includes a preparation checklist. The dashboard estimates when mileage thresholds will be reached from up to six recent fueling dates. Calendar-only deadlines keep their original dates. Tasks governed by both triggers use whichever comes first. Checking a task records its completion in the local ledger. Vehicle purchase amounts are excluded from maintenance and running costs.
 
@@ -79,6 +80,16 @@ In **Import NAV history**, upload a UTF-8 CSV with columns `isin,date,nav,curren
 In **Investments → Pension plan**, import a text-based Spuerkeess *Extrait S-Pension* PDF for one contract invested in LUX-PENSION 100%. A bundle can contain several statements. The importer skips unrelated pages and deduplicates statements by date. The dashboard charts the reported contract value and the change in EUR unit price from the earliest imported statement. The documented contribution total covers the imported statements. The statement history shows the dates and amounts behind the charts.
 
 Both providers' imports and price history stay in `investments/portfolio.sqlite3` under the private data directory. The app copies the extracted values only, leaving the original PDFs with you. NAV updates are file imports, with no account connection or online price service required.
+
+**Investments → Overview** sums the latest reported balance of each source and shows each statement date. The cash flow chart uses pension contributions and bank transactions categorized as investment movements. A pension bank debit is matched once against an equal pension statement contribution within seven days. A bank debit increases invested capital and a bank credit reduces it. The chart tracks recorded cash flows separately from gains, losses, and order requests.
+
+### Budget
+
+Import a text-based Spuerkeess EUR account statement PDF in **Budget**. Bundles and continuation pages are supported. Each statement must reconcile to its opening and closing balances before any transactions are saved. Identical reimports are skipped.
+
+For other accounts, import a UTF-8 CSV with `account,date,description,amount`. Use a stable account label, ISO dates such as `2026-10-31`, and signed EUR amounts with a decimal point. Positive amounts are credits and negative amounts are debits. An optional `currency` column must contain `EUR`. Use one export format per account for overlapping periods so differences in bank descriptions do not create duplicates.
+
+The account and month controls select monthly totals and the category breakdown. The chart shows the selected account's imported history. Expenses divided by income measures the share of income spent, with a blank value when income is zero. Transfers between your own accounts and investment flows are excluded from the calculation. Uncategorized transactions are provisionally included. Expand a description under **Needs categorization** to review entries and payment memos. A saved category applies to that group. **Categorized transactions** lets you correct earlier classifications. Transactions and categories are stored in `budget/ledger.sqlite3` under the private data directory.
 
 To migrate a compatible installation, back up its private `data/`, preserve the relative paths in [the data-path map](config/paths.py), and copy the records privately. You can alternatively set `UTILITIES_DATA_DIR` in the new configuration to the absolute path of your existing private data directory. Configure credentials privately and compare the record counts and totals before switching over.
 

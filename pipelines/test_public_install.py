@@ -57,12 +57,91 @@ def test_empty_dashboard_opens_all_modules():
         ("bills", "kind=electricity"),
         ("bills", "kind=gas"),
         ("investments", ""),
+        ("investments", "provider=overview"),
+        ("budget", ""),
         *(("vehicle", f"view={view}") for view in ("overview", "fueling", "maintenance", "tasks")),
     ):
         status, body = request(app, f"/api/view/{view}", query=options)
         assert status == 200, (view, options, body)
         assert isinstance(json.loads(body), dict)
     assert not list(settings.load_settings().paths.data_dir.rglob("*.csv"))
+
+
+def test_budget_reconciles_import_and_updates_totals_without_double_counting_pension(monkeypatch):
+    app = dashboard.create_app(key=EXAMPLE)
+    first = [
+        "COMPTE COURANT EN EUR : IBAN LU00 0000 0000 0000 0001",
+        "TITULAIRE : EXAMPLE HOLDER",
+        "Date Libellé Extrait 001 : 01.01.2025 - 31.01.2025 Date valeur Montant en EUR",
+        "Ancien Solde 0,00+",
+        "10.01.25 VIREMENT DE LA PART DE EXAMPLE HOLDER 10.01.25 700,00+",
+        "20.01.25 DOMICILIATION SOUSCRIPTIONS PREVOYANCE VIEILLESSE 20.01.25 100,00-",
+    ]
+    continued = [
+        "Date Libellé (Suite) Compte : IBAN LU00 0000 0000 0000 0001 Date valeur Montant en EUR",
+        "23.01.25 VIREMENT EN FAVEUR DE EXAMPLE MERCHANT 23.01.25 20,00-",
+        "Communication : Example purchase",
+        "23.01.25 VIREMENT EN FAVEUR DE EXAMPLE MERCHANT 23.01.25 20,00-",
+        "Communication : Example purchase",
+        "Nouveau Solde 560,00+",
+    ]
+
+    def pages(content):
+        last = continued if content == b"%PDF-valid" else [*continued[:-1], "Nouveau Solde 50,00+"]
+        return iter([first, last, ["A debit advice", continued[1]]])
+
+    monkeypatch.setattr("app.budget.pdf_pages", pages)
+    write = {"method": "POST", "headers": {"x-utilities-action": "dashboard"}}
+    assert request(app, "/api/write/budget-pdf", body=b"%PDF-invalid", **write)[0] == 400
+    _, body = request(app, "/api/view/budget")
+    assert json.loads(body)["accounts"] == []
+    assert request(app, "/api/view/budget", headers={"authorization": ""})[0] == 401
+    assert request(app, "/api/write/budget-pdf", method="POST", body=b"%PDF-valid")[0] == 403
+    status, body = request(app, "/api/write/budget-pdf", body=b"%PDF-valid", **write)
+    assert status == 200 and "4 new bank" in json.loads(body)["message"]
+    status, body = request(app, "/api/write/budget-pdf", body=b"%PDF-valid", **write)
+    assert status == 200 and "0 new bank" in json.loads(body)["message"]
+
+    status, body = request(app, "/api/view/budget")
+    data = json.loads(body)
+    assert status == 200 and b"LU00" not in body
+    assert (data["income"], data["expenses"], data["net"]) == (700, 40, 660)
+    assert data["ratio"] == 100 * 40 / 700
+    income = next(group for group in data["groups"] if group["direction"] == "income")
+    assert income["category"] == "Uncategorized" and income["reason"] == "Possible own-account transfer"
+    status, body = request(app, "/api/write/budget-category", **write,
+                           body=json.dumps({"group": income["id"], "category": "Transfer between own accounts"}).encode())
+    assert status == 200
+    account = data["accounts"][0]["id"]
+    csv = b"account,date,description,amount\nOther account,2025-01-10,Refund,200.00\n"
+    assert request(app, "/api/write/budget-csv", body=csv, **write)[0] == 200
+    assert json.loads(request(app, "/api/view/budget")[1])["income"] == 200
+    status, body = request(app, "/api/view/budget", query=f"account={account}")
+    assert status == 200 and json.loads(body)["ratio"] is None
+
+    with investments.ledger(write=True) as db:
+        db.execute("INSERT INTO statements VALUES (?, ?)", ("2025-01-15", '[{"value":"500"}]'))
+        db.execute("INSERT INTO requests VALUES (?, ?, ?)", ("sample-order", "2025-01-12", '[{"amount":"50"}]'))
+        db.execute("INSERT INTO pension_statements VALUES (?, ?, ?, ?, ?)",
+                   ("2025-01-21", "example", "200", "100", "2"))
+    status, body = request(app, "/api/view/investments", query="provider=overview")
+    data = json.loads(body)
+    assert status == 200
+    assert (data["total"], data["invested"], data["withdrawn"]) == ("700", "100", "0")
+    assert data["movements"] == [
+        {"provider": "Pension plan", "day": "2025-01-21", "amount": "100", "evidence": "Pension statement"}
+    ]
+    assert [source["movement_count"] for source in data["sources"]] == [0, 1]
+    assert data["figures"][0]["series"][-1]["points"] == [100]
+
+    later = (b"account,date,description,amount\n"
+             b"Other account,2025-02-21,Plan prev. vieillesse,-100\n"
+             b"Other account,2025-03-05,Copernico SIM,50\n")
+    assert request(app, "/api/write/budget-csv", body=later, **write)[0] == 200
+    data = json.loads(request(app, "/api/view/investments", query="provider=overview")[1])
+    assert [source["movement_count"] for source in data["sources"]] == [1, 2]
+    assert data["figures"][0]["series"][1]["points"] == [0, 0, -50]
+    assert data["figures"][0]["series"][-1]["points"] == [100, 200, 150]
 
 
 def test_investment_imports_distinguish_orders_and_start_nav_at_subscription(monkeypatch):

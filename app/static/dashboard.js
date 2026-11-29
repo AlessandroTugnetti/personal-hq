@@ -435,8 +435,130 @@ function investmentTable(title, headings, entries, output, {collapsed = false} =
 }
 
 const euros = new Intl.NumberFormat(undefined, {style: "currency", currency: "EUR"});
+const percent = new Intl.NumberFormat(undefined, {style: "percent", maximumFractionDigits: 1});
+const monthName = new Intl.DateTimeFormat("en-GB", {year: "numeric", month: "short", timeZone: "UTC"});
 const navPercent = new Intl.NumberFormat(undefined, {style: "percent", signDisplay: "exceptZero", maximumFractionDigits: 2});
 const unitCount = new Intl.NumberFormat(undefined, {maximumFractionDigits: 6});
+
+function showPortfolioSummary(data, output) {
+  const tiles = element("div", undefined, "tiles");
+  showTiles(tiles, {
+    "Total reported value": {value: data.total == null ? "Unavailable" : euros.format(data.total),
+      detail: "Latest statement for each source"},
+    "Invested": {value: euros.format(data.invested), detail: "Recorded contributions"},
+    "Withdrawn": {value: euros.format(data.withdrawn), detail: "Recorded withdrawals"},
+  });
+  output.append(tiles);
+}
+
+function showPortfolioRecords(data, output) {
+  const sources = data.sources.map((source) => {
+    const link = element("a", source.name);
+    link.href = `#investments?provider=${source.provider}`;
+    return [link, source.day ?? "No statement", source.value == null ? "Unavailable" : euros.format(source.value),
+      source.weight == null ? "Unavailable" : percent.format(source.weight / 100),
+      source.movement_count ? euros.format(source.invested) : "No movements recorded",
+      source.movement_count ? euros.format(source.withdrawn) : "No movements recorded"];
+  });
+  investmentTable("Investment sources", ["Source", "Statement date", "Reported value", "Share",
+    "Invested", "Withdrawn"], sources, output);
+  if (data.movements.length) {
+    const rows = data.movements.map(({day, provider, amount, evidence}) => [
+      day, provider, Number(amount) > 0 ? "Contribution" : "Withdrawal", euros.format(Math.abs(Number(amount))), evidence,
+    ]);
+    investmentTable("Recorded cash movements", ["Date", "Source", "Movement", "Amount", "Record"], rows, output, {collapsed: true});
+  }
+}
+
+function budgetActions() {
+  const pdf = field("file", "Spuerkeess bank statement PDF", "file", "", true);
+  const csv = field("file", "CSV with account, date, description and amount", "file", "", true);
+  csv.querySelector("input").accept = ".csv,text/csv";
+  return [
+    actionForm("Import bank statements", [pdf], (values) => submitAction("budget-pdf", values.get("file"), "application/pdf")),
+    actionForm("Import transactions CSV", [csv], (values) => submitAction("budget-csv", values.get("file"), "text/csv")),
+  ];
+}
+
+function showBudgetSummary(data, output) {
+  if (!data.accounts.length) {
+    output.append(element("p", "Import a Spuerkeess EUR bank statement or a transactions CSV to start your budget.", "card panel"));
+    return;
+  }
+  const filters = element("div", undefined, "budget-filters");
+  const account = field("account", "Account", Object.fromEntries([
+    ["", "All accounts"], ...data.accounts.map(({id, name}) => [id, name]),
+  ]), data.account);
+  const month = field("month", "Month", Object.fromEntries(
+    data.months.map((stamp) => [stamp, monthName.format(new Date(stamp + "-01"))])), data.month);
+  account.querySelector("select").onchange = (event) => openView("budget", {account: event.target.value});
+  month.querySelector("select").onchange = (event) => openView("budget", {account: data.account, month: event.target.value});
+  filters.append(account, month);
+  const tiles = element("div", undefined, "tiles");
+  showTiles(tiles, {
+    "Income": {value: euros.format(data.income)},
+    "Expenses": {value: euros.format(data.expenses)},
+    "Net cash flow": {value: euros.format(data.net)},
+    "Expenses / income": {value: data.ratio == null ? "Unavailable" : percent.format(data.ratio / 100),
+      detail: data.ratio == null ? "No income recorded this month" : "Share of income spent"},
+  });
+  output.append(filters, tiles);
+}
+
+function budgetGroupRow(group, categories) {
+  const details = element("details");
+  details.append(element("summary", group.label), element("small", group.reason));
+  const rows = element("ul", undefined, "budget-transactions");
+  for (const row of group.rows) {
+    const item = element("li", `${row.day} · ${euros.format(row.amount)}`);
+    if (row.memo) item.append(element("small", row.memo));
+    rows.append(item);
+  }
+  details.append(rows);
+  const select = field("category", "Category", Object.fromEntries(categories.map((name) => [name, name])),
+    group.category).querySelector("select");
+  select.setAttribute("aria-label", `Category for ${group.label}`);
+  const form = element("form", undefined, "budget-category");
+  const save = element("button", "Save");
+  save.disabled = true;
+  select.onchange = () => { save.disabled = select.value === group.category; };
+  form.append(select, save);
+  form.onsubmit = async (event) => {
+    event.preventDefault();
+    save.disabled = true;
+    try {
+      const result = await submitAction("budget-category", JSON.stringify({group: group.id, category: select.value}));
+      note(result.message);
+      if (current === "budget") await display();
+    } catch (error) {
+      note(error.message, true);
+      save.disabled = false;
+    }
+  };
+  return [details, group.account, group.direction === "income" ? "Incoming" : "Outgoing",
+    String(group.rows.length), euros.format(group.total), form];
+}
+
+function showBudgetRecords(data, output) {
+  if (!data.accounts.length) return;
+  if (data.breakdown.length) {
+    investmentTable("Categories for the selected month", ["Category", "Income", "Expenses"],
+      data.breakdown.map((row) => [row.category, row.income ? euros.format(row.income) : "–",
+        row.expenses ? euros.format(row.expenses) : "–"]), output);
+  }
+  const pending = data.groups.filter((group) => group.category === "Uncategorized");
+  const categorized = data.groups.filter((group) => group.category !== "Uncategorized");
+  const columns = ["Description", "Account", "Direction", "Entries", "Total", "Category"];
+  if (pending.length) {
+    const count = pending.reduce((total, group) => total + group.rows.length, 0);
+    output.append(element("p", "Review covers all imported months for the selected account. Saving a category updates every transaction in that row.",
+      "reading-cutoff"));
+    investmentTable(`Needs categorization · ${count} transactions`, columns,
+      pending.map((group) => budgetGroupRow(group, data.categories[group.direction])), output);
+  }
+  if (categorized.length) investmentTable("Categorized transactions", columns,
+    categorized.map((group) => budgetGroupRow(group, data.categories[group.direction])), output, {collapsed: true});
+}
 
 function showPensionSummary(data, output) {
   const latest = data.statements[0];
@@ -525,14 +647,17 @@ async function display() {
   const requestId = ++sequence;
   const [section, query] = location.hash.slice(1).split("?");
   const params = new URLSearchParams(query);
-  const next = ["vehicle", "investments"].includes(section) ? section : "utilities";
+  const next = ["vehicle", "investments", "budget"].includes(section) ? section : "utilities";
   const vehicle = next === "vehicle";
   const utility = next === "utilities";
   const investing = next === "investments";
-  const pension = investing && params.get("provider") === "pension";
+  const budgeting = next === "budget";
+  const provider = ["pension", "copernico"].includes(params.get("provider")) ? params.get("provider") : "overview";
+  const pension = provider === "pension";
+  const portfolio = provider === "overview";
   if (utility) params.set("kind", params.get("kind") === "gas" ? "gas" : "electricity");
   else params.delete("view");
-  if (investing) params.set("provider", pension ? "pension" : "copernico");
+  if (investing) params.set("provider", provider);
   if (next !== current || params.get("kind") !== activeParams?.get("kind")) selectedPeriod = undefined;
   current = next;
   activeParams = params;
@@ -560,7 +685,9 @@ async function display() {
   const nextControls = investing ? params.get("provider") : next;
   if (nextControls !== controlKey) {
     controlKey = nextControls;
-    byId("actions").replaceChildren(...(vehicle ? vehicleActions() : utility ? [] : investmentActions(pension)));
+    const controls = vehicle ? vehicleActions() : budgeting ? budgetActions()
+      : investing && !portfolio ? investmentActions(pension) : [];
+    byId("actions").replaceChildren(...controls);
   }
   const output = byId("output");
   clearDashboardCharts(output);
@@ -584,7 +711,8 @@ async function display() {
       history.append(header);
       output.append(history);
     }
-    if (investing) (pension ? showPensionSummary : showInvestmentSummary)(data, output);
+    if (investing) (portfolio ? showPortfolioSummary : pension ? showPensionSummary : showInvestmentSummary)(data, output);
+    if (budgeting) showBudgetSummary(data, output);
     if (data.message) history.append(element("p", data.message, "card panel"));
     if (data.metrics) {
       const tiles = element("div", undefined, "tiles");
@@ -595,12 +723,13 @@ async function display() {
     if (data.tasks) showTasks(data.tasks, output);
     const figures = (data.figures ?? []).filter((figure) => figure.series.length);
     if (figures.length) {
-      const grid = element("div", undefined, investing ? "charts-grid investment-charts" : "charts-grid");
+      const grid = element("div", undefined, investing || budgeting ? "charts-grid investment-charts" : "charts-grid");
       history.append(grid);
       await renderDashboardCharts(grid, figures, cancelled);
     }
     if (cancelled()) return;
-    if (investing) (pension ? showPensionRecords : showInvestmentRecords)(data, output);
+    if (investing) (portfolio ? showPortfolioRecords : pension ? showPensionRecords : showInvestmentRecords)(data, output);
+    if (budgeting) showBudgetRecords(data, output);
     byId("chart-status").textContent = "Records loaded.";
   } catch (error) {
     if (!cancelled()) note(error.message, true);

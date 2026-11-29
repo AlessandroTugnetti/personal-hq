@@ -20,7 +20,7 @@ from starlette.routing import Route
 from starlette.staticfiles import StaticFiles
 import uvicorn
 
-from app import callbacks, investments, views
+from app import budget, callbacks, investments, views
 from app.chart_data import chart_data
 from app.owner_access import HOST, ORIGIN, PORT, owner_key
 from config.settings import load_settings
@@ -32,8 +32,16 @@ STATE_LOCK = RLock()
 REFRESH_LOCK = Lock()
 REFRESH_STATE = {"running": False, "completed": 0, "total": 3, "label": ""}
 MAX_PDF = 20 * 1024 * 1024
+
+
+def investment_view(query):
+    if query.get("provider") == "overview":
+        return investments.portfolio_overview(budget.investment_movements())
+    return investments.overview(query)
+
+
 VIEWS = {"status": lambda _: views.status(), "energy": views.energy, "bills": views.bills,
-         "vehicle": views.vehicle, "utilities": views.utilities, "investments": investments.overview}
+         "vehicle": views.vehicle, "utilities": views.utilities, "investments": investment_view, "budget": budget.overview}
 CSP = ("default-src 'self'; script-src 'self' blob:; style-src 'self' 'unsafe-inline'; "
        "img-src 'self' data: blob:; worker-src 'self' blob:; object-src 'none'; "
        "base-uri 'none'; frame-ancestors 'none'; form-action 'self'")
@@ -201,16 +209,16 @@ async def write_view(request: Request):
     try:
         if action == "refresh":
             return JSONResponse(await run_in_threadpool(refresh))
-        investment_importers = {"investment-pdf": investments.import_pdf,
-                                "investment-nav": investments.import_nav,
-                                "pension-pdf": investments.import_pension_pdf}
-        if action in investment_importers:
-            pdf = action != "investment-nav"
+        importers = {"investment-pdf": investments.import_pdf, "investment-nav": investments.import_nav,
+                     "pension-pdf": investments.import_pension_pdf,
+                     "budget-pdf": budget.import_pdf, "budget-csv": budget.import_csv}
+        if action in importers:
+            pdf = action.endswith("-pdf")
             content = await bounded_body(request, MAX_PDF if pdf else 2 * 1024 * 1024)
             if pdf and not content.startswith(b"%PDF-"):
                 raise ClientInput("Choose a PDF statement or form.")
             try:
-                message = await run_in_threadpool(investment_importers[action], content)
+                message = await run_in_threadpool(importers[action], content)
             except ValueError as exc:
                 raise ClientInput(str(exc)) from None
             return JSONResponse({"message": message})
@@ -226,6 +234,13 @@ async def write_view(request: Request):
         payload = json.loads(await bounded_body(request, 16_384))
         if not isinstance(payload, dict):
             raise ClientInput("Submit a form from the dashboard.")
+        if action == "budget-category":
+            try:
+                await run_in_threadpool(budget.set_category, text_field(payload, "group", 64),
+                                        text_field(payload, "category", 80))
+            except ValueError as exc:
+                raise ClientInput(str(exc)) from None
+            return JSONResponse({"message": "Category saved."})
         await run_in_threadpool(vehicle_write, action, payload)
         return JSONResponse({"message": "Saved."})
     except ClientInput as exc:
