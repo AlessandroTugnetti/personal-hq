@@ -94,10 +94,13 @@ async function renderDashboardCharts(container, figures, cancelled) {
 
 function chartOptions(figure) {
   const unit = figure.series[0]?.unit;
-  const pointerLabel = ({value}) => unit ? value : monthLabel(value);
+  const timeline = figure.timeline;
+  const dayLabel = (value) => new Date(value).toISOString().slice(0, 10);
+  const pointerLabel = ({value}) => timeline ? dayLabel(value) : unit ? value : monthLabel(value);
   const format = unit === "€/L" ? priceFormat : amountFormat;
   return {
   color: ["#41d9b6", "#9aabf1", "#ffbe72", "#f390a0", "#85c7ed", "#c6a8f7"],
+  useUTC: Boolean(timeline),
   animationDuration: matchMedia("(prefers-reduced-motion: reduce)").matches ? 0 : 280,
   textStyle: {fontFamily: "system-ui, sans-serif", color: "#a9b7c8"},
     grid: {left: 12, right: 14, top: figure.comparison ? 54 : 38, bottom: 20, outerBoundsMode: "same"},
@@ -109,15 +112,16 @@ function chartOptions(figure) {
     trigger: "axis", renderMode: "richText", confine: true, backgroundColor: "#182536",
     borderColor: "#35445a", textStyle: {color: "#edf2f7"},
     axisPointer: {label: {formatter: pointerLabel}},
-    valueFormatter: (value) => {
+    valueFormatter: (point) => {
+        const value = Array.isArray(point) ? point[1] : point;
         if (value == null || value === "-") return "No reading";
         return unit ? `${format.format(value)} ${unit}` : format.format(value);
       },
   },
   xAxis: {
-    type: "category", data: figure.categories,
-    boundaryGap: figure.series.some((series) => series.type === "bar"),
-    axisLabel: {hideOverlap: true, color: "#a9b7c8", formatter: monthLabel},
+    type: timeline ? "time" : "category", data: timeline ? undefined : figure.categories,
+    boundaryGap: timeline ? ["0%", "0%"] : figure.series.some((series) => series.type === "bar"),
+    axisLabel: {hideOverlap: true, color: "#a9b7c8", formatter: timeline ? (value) => monthLabel(dayLabel(value)) : monthLabel},
     axisLine: {lineStyle: {color: "#3a4961"}},
     axisTick: {show: false},
     axisPointer: {lineStyle: {color: "#7585a0", type: "dashed"}, label: {formatter: pointerLabel}},
@@ -135,7 +139,8 @@ function chartOptions(figure) {
       lineStyle: {type: "dashed", opacity: series.opacity ?? 1},
     } : undefined,
     z: series.reference ? 1 : 3,
-    name: series.name, type: series.type, data: series.points,
+    name: series.name, type: series.type,
+    data: timeline ? series.points.flatMap((value, i) => value == null ? [] : [[Date.parse(figure.categories[i]), value]]) : series.points,
     yAxisIndex: series.axis ?? 0, stack: series.stack ?? undefined,
     barMaxWidth: 28, itemStyle: series.type === "bar" ? {borderRadius: [3, 3, 0, 0]} : undefined,
     showSymbol: false,

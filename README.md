@@ -1,6 +1,6 @@
 # Personal HQ
 
-A self-hosted browser app for Leneda electricity and gas, utility bills, and vehicle records. It includes year-over-year consumption cards, invoice imports, and CSV exports. The [al-folio project site](https://alessandrotugnetti.github.io/personal-hq/) carries the setup guide and opens the dashboard running on your computer. Each installation stores its credentials and records on its own host.
+A self-hosted browser app for Leneda electricity and gas, utility bills, vehicle records, and Copernico SIM investments. It includes year-over-year consumption cards, invoice imports, and CSV exports. The [al-folio project site](https://alessandrotugnetti.github.io/personal-hq/) carries the setup guide and opens the dashboard running on your computer. Each installation stores its credentials and records on its own host.
 
 ## Install
 
@@ -46,6 +46,7 @@ Use a private browser profile in your operating system account. If you need to r
 | Leneda | In `.env`, set `LENEDA_API_KEY`, `LENEDA_ENERGY_ID`, and the metering point for electricity and/or gas. Set `LENEDA_COMPANY_ID` when needed. The example lists the default time zone, start date, and gas OBIS codes. Restart the dashboard and click **Refresh readings**. |
 | Invoices | Open the corresponding meter under **Utilities** and select a PDF invoice. The parsers cover specific text-based invoice layouts. A scanned invoice may need OCR and a different layout may need a new parser. |
 | Vehicle | Open **Vehicle** to log refueling and maintenance or update task completion. Import an existing profile, history, or plan using the CSV importer below. |
+| Investments | Open **Investments** to import a Copernico position statement or order request PDF, then import dated NAVs to chart each fund's performance. |
 
 The Vehicle screen includes charts, vehicle parts and open tasks. In **Fueling history**, choose litres, amount paid or price per litre. New refueling entries update the average days between refuels, refuels per month and estimated consumption from recorded litres and odometer readings. Part details open in a dialog. Tasks display their effective due month and odometer when known. The expired technical inspection shows its full recorded date, and each CT pre-check includes a preparation checklist. The dashboard estimates when mileage thresholds will be reached from up to six recent fueling dates. Calendar-only deadlines keep their original dates. Tasks governed by both triggers use whichever comes first. Checking a task records its completion in the local ledger. Vehicle purchase amounts are excluded from maintenance and running costs.
 
@@ -66,6 +67,14 @@ For example, `DimVehicle.csv` accepts `VehicleKey,VIN,Make,Model,FirstRegistrati
 ```
 
 This importer replaces the vehicle ledger. Back it up first if it exists. Stop the dashboard while running an offline importer or migrating ledgers, and run one dashboard writer per data directory.
+
+### Copernico SIM and fund performance
+
+In **Investments**, import a text-based Copernico *Estratto conto* that lists current positions. The dashboard uses the most recent statement date for holdings and value. With two or more statement dates it also charts the recorded total over time. *Modulo Unico Fondi* forms appear under **Order requests** with execution unconfirmed. Recommendations and MiFID profiles do not create ledger entries. Reimporting identical statements or request forms is safe.
+
+In **Import NAV history**, upload a UTF-8 CSV with columns `isin,date,nav,currency` and optionally `source` for the price provider's URL. Use dates in `YYYY-MM-DD`, decimal points, and the exact share class and its three-letter quote currency. Each line on the chart starts at 0% on the first available quote on or after the subscription date. This measures the fund's NAV change in its quote currency, excluding investor cash flows, personal fees, and currency conversion. The holdings table shows the quote date range.
+
+Imports and price history stay in `investments/portfolio.sqlite3` under the private data directory. The app copies the extracted values only, leaving the original PDFs with you. NAV updates are file imports, with no account connection or online price service required.
 
 To migrate a compatible installation, back up its private `data/`, preserve the relative paths in [the data-path map](config/paths.py), and copy the records privately. You can alternatively set `UTILITIES_DATA_DIR` in the new configuration to the absolute path of your existing private data directory. Configure credentials privately and compare the record counts and totals before switching over.
 

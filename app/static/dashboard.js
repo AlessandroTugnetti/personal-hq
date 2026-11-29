@@ -383,37 +383,132 @@ function showTasks(tasks, root) {
   root.append(panel);
 }
 
+function investmentActions() {
+  const pdf = field("file", "Copernico statement or request in PDF", "file", "", true);
+  const csv = field("file", "CSV with isin, date, nav, currency and optional source", "file", "", true);
+  csv.querySelector("input").accept = "text/csv,.csv";
+  return [
+    actionForm("Import a Copernico PDF", [pdf], (values) => submitAction("investment-pdf", values.get("file"), "application/pdf")),
+    actionForm("Import NAV history", [csv], (values) => submitAction("investment-nav", values.get("file"), "text/csv")),
+  ];
+}
+
+function investmentTable(title, headings, entries, output) {
+  const panel = element("section", undefined, "card panel investment-panel");
+  const scroll = element("div", undefined, "investment-scroll");
+  scroll.tabIndex = 0;
+  scroll.setAttribute("role", "region");
+  scroll.setAttribute("aria-label", title);
+  const table = element("table");
+  const head = table.createTHead().insertRow();
+  for (const heading of headings) {
+    const cell = element("th", heading);
+    cell.scope = "col";
+    head.append(cell);
+  }
+  const body = table.createTBody();
+  for (const entry of entries) {
+    const row = body.insertRow();
+    for (const value of entry) row.insertCell().append(value);
+  }
+  scroll.append(table);
+  panel.append(element("h2", title), scroll);
+  output.append(panel);
+}
+
+const euros = new Intl.NumberFormat(undefined, {style: "currency", currency: "EUR"});
+const navPercent = new Intl.NumberFormat(undefined, {style: "percent", signDisplay: "exceptZero", maximumFractionDigits: 2});
+const unitCount = new Intl.NumberFormat(undefined, {maximumFractionDigits: 6});
+
+function showInvestmentSummary(data, output) {
+  if (!data.statement_day) {
+    output.append(element("p", "Import a Copernico position statement to see your holdings and add NAV history to chart fund performance.", "card panel"));
+    return;
+  }
+  const tiles = element("div", undefined, "tiles");
+  showTiles(tiles, {
+    "Latest reported value": {value: euros.format(data.total), detail: `Statement dated ${data.statement_day}`},
+    "Fund positions": {value: String(data.positions.length), detail: "From the latest Copernico statement"},
+    "Funds with NAV history": {value: String(data.priced_funds), detail: "Performance in each fund's quote currency"},
+  });
+  output.append(tiles);
+  if (data.priced_funds) output.append(element("p", "Each series starts at 0% on its first available quote from subscription. Fund NAV changes exclude personal cash flows, fees and currency conversion.", "reading-cutoff"));
+  else output.append(element("p", "Import dated NAV observations for your share classes to see historical fund performance.", "reading-cutoff"));
+}
+
+function showInvestmentRecords(data, output) {
+  if (data.positions.length) {
+    const entries = data.positions.map((position) => {
+      const instrument = element("div", undefined, "investment-fund");
+      instrument.append(element("strong", position.name), element("small", position.isin));
+      const nav = position.nav;
+      const result = element("div", "History unavailable", "investment-nav");
+      if (nav) {
+        const change = navPercent.format(nav.change / 100);
+        result.replaceChildren(element("strong", `${change} · ${nav.currency}`, nav.change >= 0 ? "gain" : "loss"),
+          element("small", `${nav.from} to ${nav.through}`));
+        const sources = element("small", undefined, "investment-sources");
+        for (const source of nav.sources) {
+          let url;
+          try { url = new URL(source); } catch { continue; }
+          if (url.protocol !== "https:") continue;
+          const link = element("a", "NAV source");
+          link.href = url.href;
+          link.target = "_blank";
+          link.rel = "noreferrer";
+          link.title = url.hostname;
+          sources.append(link);
+        }
+        if (sources.childElementCount) result.append(sources);
+      }
+      const weight = position.weight == null ? "" : ` (${amountFormat.format(position.weight)}%)`;
+      return [instrument, monthLabel(position.subscribed), euros.format(position.value) + weight, result];
+    });
+    investmentTable("Current holdings", ["Fund / share class", "Subscribed", "Statement value / weight", "NAV change and coverage"], entries, output);
+  }
+  if (data.requests.length) {
+    const entries = data.requests.map((row) => {
+      const fund = element("div", undefined, "investment-fund");
+      fund.append(element("strong", row.name), element("small", row.isin));
+      return [monthLabel(row.day), fund, row.kind, Number(row.amount) ? euros.format(row.amount) : "Unspecified",
+        row.units == null ? "Unspecified" : unitCount.format(row.units), "Execution unconfirmed"];
+    });
+    investmentTable("Order requests", ["Requested", "Fund / share class", "Type", "Amount", "Units", "Status"], entries, output);
+  }
+}
+
 async function display() {
   const requestId = ++sequence;
   const [section, query] = location.hash.slice(1).split("?");
   const params = new URLSearchParams(query);
-  const next = section === "vehicle" ? "vehicle" : "utilities";
+  const next = ["vehicle", "investments"].includes(section) ? section : "utilities";
   const vehicle = next === "vehicle";
-  if (vehicle) params.delete("view");
-  else params.set("kind", params.get("kind") === "gas" ? "gas" : "electricity");
+  const utility = next === "utilities";
+  if (utility) params.set("kind", params.get("kind") === "gas" ? "gas" : "electricity");
+  else params.delete("view");
   if (next !== current || params.get("kind") !== activeParams?.get("kind")) selectedPeriod = undefined;
   current = next;
   activeParams = params;
   viewRequest?.abort();
   viewRequest = new AbortController();
   for (const link of byId("dashboard-bar").querySelectorAll("nav a")) {
-    const active = link.hash === (vehicle ? "#vehicle" : "#utilities");
+    const active = link.hash === `#${next}`;
     link.classList.toggle("active", active);
     if (active) link.setAttribute("aria-current", "page");
     else link.removeAttribute("aria-current");
   }
-  const title = vehicle ? "Vehicle" : "Utilities";
+  const title = next[0].toUpperCase() + next.slice(1);
   byId("page-title").textContent = title;
   byId("breadcrumb-section").textContent = title;
-  byId("sync").hidden = vehicle;
-  byId("refresh-progress").hidden = vehicle || !byId("sync").disabled;
-  utilityTabs.hidden = vehicle;
+  byId("sync").hidden = !utility;
+  byId("refresh-progress").hidden = !utility || !byId("sync").disabled;
+  utilityTabs.hidden = !utility;
   for (const tab of utilityTabs.querySelectorAll("button")) {
     tab.setAttribute("aria-pressed", String(tab.dataset.kind === params.get("kind")));
   }
   if (current !== controlKey) {
     controlKey = current;
-    byId("actions").replaceChildren(...(vehicle ? vehicleActions() : []));
+    byId("actions").replaceChildren(...(vehicle ? vehicleActions() : utility ? [] : investmentActions()));
   }
   const output = byId("output");
   clearDashboardCharts(output);
@@ -424,7 +519,7 @@ async function display() {
     const data = await api(`/api/view/${current}?${params}`, {signal: viewRequest.signal});
     if (cancelled()) return;
     let history = output;
-    if (!vehicle) {
+    if (utility) {
       showContracts(data.contracts, output);
       if (data.consumption.periods.length) await showConsumption(data.consumption, output, cancelled);
       else output.append(element("p", data.consumption.message, "card panel"));
@@ -437,6 +532,7 @@ async function display() {
       history.append(header);
       output.append(history);
     }
+    if (next === "investments") showInvestmentSummary(data, output);
     if (data.message) history.append(element("p", data.message, "card panel"));
     if (data.metrics) {
       const tiles = element("div", undefined, "tiles");
@@ -447,11 +543,12 @@ async function display() {
     if (data.tasks) showTasks(data.tasks, output);
     const figures = (data.figures ?? []).filter((figure) => figure.series.length);
     if (figures.length) {
-      const grid = element("div", undefined, "charts-grid");
+      const grid = element("div", undefined, next === "investments" ? "charts-grid investment-charts" : "charts-grid");
       history.append(grid);
       await renderDashboardCharts(grid, figures, cancelled);
     }
     if (cancelled()) return;
+    if (next === "investments") showInvestmentRecords(data, output);
     byId("chart-status").textContent = "Records loaded.";
   } catch (error) {
     if (!cancelled()) note(error.message, true);

@@ -1,4 +1,4 @@
-"""Send only the data and axis labels needed to render billing and vehicle charts."""
+"""Send the data and axis labels needed to render the dashboard charts."""
 from collections import Counter
 from datetime import date
 import math
@@ -50,4 +50,6 @@ def chart_data(figure):
     axes = [layout.yaxis.title.text or ""]
     if any(item["axis"] == 1 for item in series):
         axes.append(layout.yaxis2.title.text or "")
-    return {"title": layout.title.text or "", "glossary": metadata.get("glossary"), "axes": axes, "categories": [label for label, _ in labels], "series": series}
+    return {"title": layout.title.text or "", "glossary": metadata.get("glossary"),
+            "timeline": metadata.get("timeline", False), "axes": axes,
+            "categories": [label for label, _ in labels], "series": series}

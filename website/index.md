@@ -1,7 +1,7 @@
 ---
 layout: project
 title: Personal HQ
-description: Monitor Leneda consumption, utility bills, and vehicle records from one private dashboard.
+description: Monitor Leneda consumption, utility bills, vehicle records, and Copernico SIM investments from one private dashboard.
 ---
 
 ## What you can track
@@ -9,6 +9,7 @@ description: Monitor Leneda consumption, utility bills, and vehicle records from
 - **Electricity and gas** from Leneda, with year-over-year comparisons, historical peak hours, days and months, and a 3 kW power reference alongside electricity consumption.
 - **Utility bills** next to each meter, with billed electricity and household benchmarks in one chart, full billing history, and imports from supported supplier, energy-sharing, and gas PDFs.
 - **Vehicle records** including refueling history with selectable measures, updated fuel economy estimates, mileage, maintenance, component details and open tasks with a technical inspection checklist.
+- **Investments** with local imports of Copernico position statements and order requests, a holdings summary, and interactive fund performance charts from NAV history.
 
 [View the source and setup guide](https://github.com/AlessandroTugnetti/personal-hq#readme)
 

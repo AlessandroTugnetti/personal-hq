@@ -1,8 +1,10 @@
 """Exercise the dashboard over ASGI without provider calls or real ledgers."""
 import asyncio
+from contextlib import nullcontext
 import json
+from types import SimpleNamespace
 
-from app import dashboard, owner_access
+from app import dashboard, investments, owner_access
 from config import paths, settings
 from pipelines.process_c3 import migrate_legacy_c3
 from pipelines import process_sharing_invoices
@@ -54,12 +56,51 @@ def test_empty_dashboard_opens_all_modules():
         ("energy", "kind=gas"),
         ("bills", "kind=electricity"),
         ("bills", "kind=gas"),
+        ("investments", ""),
         *(("vehicle", f"view={view}") for view in ("overview", "fueling", "maintenance", "tasks")),
     ):
         status, body = request(app, f"/api/view/{view}", query=options)
         assert status == 200, (view, options, body)
         assert isinstance(json.loads(body), dict)
     assert not list(settings.load_settings().paths.data_dir.rglob("*.csv"))
+
+
+def test_investment_imports_distinguish_orders_and_start_nav_at_subscription(monkeypatch):
+    app = dashboard.create_app(key=EXAMPLE)
+    profiles = {
+        b"%PDF-example-statement": (
+            "Data stampa: 31/01/2025\nFO FONDI\nControvalore in EUR\n"
+            "FAKE-POSITION Example Fund ZZ0000000001 EUR 100,00 03/01/2025 110,00"
+        ),
+        b"%PDF-example-request": (
+            "N° pratica ISIN e descrizione comparto\nRimborso parziale\n"
+            "FAKE-ORDER ZZ0000000001 Example Fund 20,00 2,000\nLuogo e data: Example 21/01/2025"
+        ),
+    }
+    monkeypatch.setattr(investments.pdfplumber, "open", lambda stream: nullcontext(
+        SimpleNamespace(pages=[SimpleNamespace(extract_text=lambda: profiles[stream.getvalue()])])
+    ))
+    statement, order = profiles
+    post = {"method": "POST", "headers": {"x-utilities-action": "dashboard"}}
+    path = "/api/write/investment-pdf"
+    assert request(app, path, body=statement, method="POST")[0] == 403
+    for content in (statement, order):
+        assert request(app, path, body=content, **post)[0] == 200
+        status, body = request(app, path, body=content, **post)
+        assert status == 200 and "already imported" in json.loads(body)["message"]
+    nav = b"isin,date,nav,currency\nZZ0000000001,2025-01-02,1,USD\nZZ0000000001,2025-01-03,5,USD\nZZ0000000001,2025-01-30,6,USD\n"
+    assert request(app, "/api/write/investment-nav", body=nav, **post)[0] == 200
+    assert request(app, "/api/write/investment-nav", body=nav.replace(b"USD", b"EUR"), **post)[0] == 400
+    assert request(app, "/api/view/investments", headers={"authorization": ""})[0] == 401
+    status, body = request(app, "/api/view/investments")
+    view = json.loads(body)
+    assert status == 200 and view["total"] == "110.00" and view["priced_funds"] == 1
+    assert len(view["requests"]) == 1 and view["requests"][0]["units"] == "2.000"
+    assert view["positions"][0]["nav"]["currency"] == "USD"
+    assert "FAKE-ORDER" not in body.decode() and "FAKE-POSITION" not in body.decode()
+    chart, = view["figures"]
+    assert chart["timeline"] and chart["categories"] == ["2025-01-03", "2025-01-30"]
+    assert [round(value) for value in chart["series"][0]["points"]] == [0, 20]
 
 
 def test_native_dashboard_loads_external_data_directory(monkeypatch, tmp_path):

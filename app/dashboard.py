@@ -20,7 +20,7 @@ from starlette.routing import Route
 from starlette.staticfiles import StaticFiles
 import uvicorn
 
-from app import callbacks, views
+from app import callbacks, investments, views
 from app.chart_data import chart_data
 from app.owner_access import HOST, ORIGIN, PORT, owner_key
 from config.settings import load_settings
@@ -33,7 +33,7 @@ REFRESH_LOCK = Lock()
 REFRESH_STATE = {"running": False, "completed": 0, "total": 3, "label": ""}
 MAX_PDF = 20 * 1024 * 1024
 VIEWS = {"status": lambda _: views.status(), "energy": views.energy, "bills": views.bills,
-         "vehicle": views.vehicle, "utilities": views.utilities}
+         "vehicle": views.vehicle, "utilities": views.utilities, "investments": investments.overview}
 CSP = ("default-src 'self'; script-src 'self' blob:; style-src 'self' 'unsafe-inline'; "
        "img-src 'self' data: blob:; worker-src 'self' blob:; object-src 'none'; "
        "base-uri 'none'; frame-ancestors 'none'; form-action 'self'")
@@ -201,6 +201,16 @@ async def write_view(request: Request):
     try:
         if action == "refresh":
             return JSONResponse(await run_in_threadpool(refresh))
+        if action in {"investment-pdf", "investment-nav"}:
+            pdf = action == "investment-pdf"
+            content = await bounded_body(request, MAX_PDF if pdf else 2 * 1024 * 1024)
+            if pdf and not content.startswith(b"%PDF-"):
+                raise ClientInput("Choose a Copernico PDF.")
+            try:
+                message = await run_in_threadpool(investments.import_pdf if pdf else investments.import_nav, content)
+            except ValueError as exc:
+                raise ClientInput(str(exc)) from None
+            return JSONResponse({"message": message})
         if action in {"electricity", "sharing", "gas", "gas-settlement", "gas-advance"}:
             content = await bounded_body(request, MAX_PDF)
             if not content.startswith(b"%PDF-"):
