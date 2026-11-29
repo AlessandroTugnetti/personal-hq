@@ -296,25 +296,12 @@ def overview(query):
     month = month or max(months, default="")
     if month and month not in months:
         raise ValueError("Choose a month with bank records.")
-    names = {item["id"]: item["name"] for item in accounts}
-    breakdown = defaultdict(lambda: [0, 0])
-    groups = {}
     for row in rows:
         cents, category, day = row["cents"], row["category"], row["day"]
         direction = 0 if cents > 0 else 1
         stamp = day[:7]
         if category != TRANSFER and category not in INVESTMENTS:
             monthly[stamp][direction] += abs(cents)
-            if stamp == month:
-                breakdown[category][direction] += abs(cents)
-        group = groups.setdefault(row["group_id"], dict(id=row["group_id"], label=row["description"],
-            account=names[row["account"]], category=category, direction="income" if cents > 0 else "expense",
-            reason=row["reason"], rows=[], total=0))
-        group["total"] += abs(cents)
-        group["rows"].append(dict(day=day, amount=cents / 100, memo=row["memo"], description=row["description"]))
-    groups = sorted(groups.values(), key=lambda group: (-group["total"], group["label"]))
-    for group in groups:
-        group["total"] /= 100
     figures = []
     if monthly:
         x = [f"{stamp}-01" for stamp in monthly]
@@ -329,7 +316,4 @@ def overview(query):
     income, expenses = monthly.get(month, [0, 0])
     return dict(accounts=accounts, account=account, months=list(reversed(monthly)), month=month,
                 income=income / 100, expenses=expenses / 100, net=(income - expenses) / 100,
-                ratio=100 * expenses / income if income else None,
-                breakdown=[dict(category=category, income=earned / 100, expenses=spent / 100)
-                           for category, (earned, spent) in sorted(breakdown.items(), key=lambda pair: -sum(pair[1]))],
-                categories={"income": INCOME, "expense": EXPENSES}, groups=groups, figures=figures)
+                ratio=100 * expenses / income if income else None, figures=figures)

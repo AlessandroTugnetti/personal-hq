@@ -231,16 +231,11 @@ async def write_view(request: Request):
             if not count:
                 raise ClientInput("No supported invoice rows were found in this PDF.")
             return JSONResponse({"message": f"Imported {count} invoice rows."})
+        if action not in {"tasks", "fueling", "maintenance"}:
+            return JSONResponse({"error": "Unknown dashboard action."}, status_code=404)
         payload = json.loads(await bounded_body(request, 16_384))
         if not isinstance(payload, dict):
             raise ClientInput("Submit a form from the dashboard.")
-        if action == "budget-category":
-            try:
-                await run_in_threadpool(budget.set_category, text_field(payload, "group", 64),
-                                        text_field(payload, "category", 80))
-            except ValueError as exc:
-                raise ClientInput(str(exc)) from None
-            return JSONResponse({"message": "Category saved."})
         await run_in_threadpool(vehicle_write, action, payload)
         return JSONResponse({"message": "Saved."})
     except ClientInput as exc:

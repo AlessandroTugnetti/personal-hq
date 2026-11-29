@@ -505,61 +505,6 @@ function showBudgetSummary(data, output) {
   output.append(filters, tiles);
 }
 
-function budgetGroupRow(group, categories) {
-  const details = element("details");
-  details.append(element("summary", group.label), element("small", group.reason));
-  const rows = element("ul", undefined, "budget-transactions");
-  for (const row of group.rows) {
-    const item = element("li", `${row.day} · ${euros.format(row.amount)}`);
-    if (row.memo) item.append(element("small", row.memo));
-    rows.append(item);
-  }
-  details.append(rows);
-  const select = field("category", "Category", Object.fromEntries(categories.map((name) => [name, name])),
-    group.category).querySelector("select");
-  select.setAttribute("aria-label", `Category for ${group.label}`);
-  const form = element("form", undefined, "budget-category");
-  const save = element("button", "Save");
-  save.disabled = true;
-  select.onchange = () => { save.disabled = select.value === group.category; };
-  form.append(select, save);
-  form.onsubmit = async (event) => {
-    event.preventDefault();
-    save.disabled = true;
-    try {
-      const result = await submitAction("budget-category", JSON.stringify({group: group.id, category: select.value}));
-      note(result.message);
-      if (current === "budget") await display();
-    } catch (error) {
-      note(error.message, true);
-      save.disabled = false;
-    }
-  };
-  return [details, group.account, group.direction === "income" ? "Incoming" : "Outgoing",
-    String(group.rows.length), euros.format(group.total), form];
-}
-
-function showBudgetRecords(data, output) {
-  if (!data.accounts.length) return;
-  if (data.breakdown.length) {
-    investmentTable("Categories for the selected month", ["Category", "Income", "Expenses"],
-      data.breakdown.map((row) => [row.category, row.income ? euros.format(row.income) : "–",
-        row.expenses ? euros.format(row.expenses) : "–"]), output);
-  }
-  const pending = data.groups.filter((group) => group.category === "Uncategorized");
-  const categorized = data.groups.filter((group) => group.category !== "Uncategorized");
-  const columns = ["Description", "Account", "Direction", "Entries", "Total", "Category"];
-  if (pending.length) {
-    const count = pending.reduce((total, group) => total + group.rows.length, 0);
-    output.append(element("p", "Review covers all imported months for the selected account. Saving a category updates every transaction in that row.",
-      "reading-cutoff"));
-    investmentTable(`Needs categorization · ${count} transactions`, columns,
-      pending.map((group) => budgetGroupRow(group, data.categories[group.direction])), output);
-  }
-  if (categorized.length) investmentTable("Categorized transactions", columns,
-    categorized.map((group) => budgetGroupRow(group, data.categories[group.direction])), output, {collapsed: true});
-}
-
 function showPensionSummary(data, output) {
   const latest = data.statements[0];
   if (!latest) {
@@ -729,7 +674,6 @@ async function display() {
     }
     if (cancelled()) return;
     if (investing) (portfolio ? showPortfolioRecords : pension ? showPensionRecords : showInvestmentRecords)(data, output);
-    if (budgeting) showBudgetRecords(data, output);
     byId("chart-status").textContent = "Records loaded.";
   } catch (error) {
     if (!cancelled()) note(error.message, true);

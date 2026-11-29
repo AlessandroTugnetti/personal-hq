@@ -145,10 +145,6 @@ input[type=file] { width: min(22rem, 100%); }
 .investment-sources a, .investment-nav .gain { color: #67dfaf; }
 .investment-nav .loss { color: #ff9d9d; }
 .budget-filters { display: flex; flex-wrap: wrap; gap: .75rem; margin-bottom: var(--space-4); }
-.budget-category { flex-wrap: nowrap; align-items: center; }
-.budget-category select { min-width: 10rem; }
-.budget-transactions { margin: .4rem 0 0; padding-left: 1.25rem; }
-.budget-transactions small { display: block; }
 .chart-card { min-width: 0; padding: 1.15rem; }
 .chart-header { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: .4rem .8rem; margin-bottom: .6rem; }
 .chart-card h2 { position: relative; flex: 1 1 auto; min-width: 0; margin: 0; font-size: 1.05rem; }

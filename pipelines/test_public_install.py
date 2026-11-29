@@ -4,7 +4,7 @@ from contextlib import nullcontext
 import json
 from types import SimpleNamespace
 
-from app import dashboard, investments, owner_access
+from app import budget, dashboard, investments, owner_access
 from config import paths, settings
 from pipelines.process_c3 import migrate_legacy_c3
 from pipelines import process_sharing_invoices
@@ -107,11 +107,16 @@ def test_budget_reconciles_import_and_updates_totals_without_double_counting_pen
     assert status == 200 and b"LU00" not in body
     assert (data["income"], data["expenses"], data["net"]) == (700, 40, 660)
     assert data["ratio"] == 100 * 40 / 700
-    income = next(group for group in data["groups"] if group["direction"] == "income")
+    assert not {"groups", "categories", "breakdown"}.intersection(data)
+    assert b"Example purchase" not in body
+    with budget.ledger() as db:
+        income = db.execute(budget.ROWS + " WHERE cents = 70000").fetchone()
     assert income["category"] == "Uncategorized" and income["reason"] == "Possible own-account transfer"
-    status, body = request(app, "/api/write/budget-category", **write,
-                           body=json.dumps({"group": income["id"], "category": "Transfer between own accounts"}).encode())
-    assert status == 200
+    category = "Transfer between own accounts"
+    status, _ = request(app, "/api/write/budget-category", **write,
+                        body=json.dumps({"group": income["group_id"], "category": category}).encode())
+    assert status == 404
+    budget.set_category(income["group_id"], category)
     account = data["accounts"][0]["id"]
     csv = b"account,date,description,amount\nOther account,2025-01-10,Refund,200.00\n"
     assert request(app, "/api/write/budget-csv", body=csv, **write)[0] == 200
