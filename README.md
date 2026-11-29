@@ -1,6 +1,6 @@
 # Personal HQ
 
-A self-hosted browser app for Leneda electricity and gas, utility bills, vehicle records, and Copernico SIM investments. It includes year-over-year consumption cards, invoice imports, and CSV exports. The [al-folio project site](https://alessandrotugnetti.github.io/personal-hq/) carries the setup guide and opens the dashboard running on your computer. Each installation stores its credentials and records on its own host.
+A self-hosted browser app for Leneda electricity and gas, utility bills, vehicle records, and investments with Copernico SIM and Spuerkeess S-Pension. It includes year-over-year consumption cards, invoice imports, and CSV exports. The [al-folio project site](https://alessandrotugnetti.github.io/personal-hq/) carries the setup guide and opens the dashboard running on your computer. Each installation stores its credentials and records on its own host.
 
 ## Install
 
@@ -70,11 +70,15 @@ This importer replaces the vehicle ledger. Back it up first if it exists. Stop t
 
 ### Copernico SIM and fund performance
 
-In **Investments**, import a text-based Copernico *Estratto conto* that lists current positions. The dashboard uses the most recent statement date for holdings and value. With two or more statement dates it also charts the recorded total over time. *Modulo Unico Fondi* forms appear under **Order requests** with execution unconfirmed. Recommendations and MiFID profiles do not create ledger entries. Reimporting identical statements or request forms is safe.
+In **Investments → Copernico SIM**, import a text-based Copernico *Estratto conto* that lists current positions. The dashboard uses the most recent statement date for holdings and value. With two or more statement dates it also charts the recorded total over time. *Modulo Unico Fondi* forms appear under **Order requests**. Recommendations and MiFID profiles do not create ledger entries. Reimporting identical statements or request forms is safe.
 
 In **Import NAV history**, upload a UTF-8 CSV with columns `isin,date,nav,currency` and optionally `source` for the price provider's URL. Use dates in `YYYY-MM-DD`, decimal points, and the exact share class and its three-letter quote currency. Each line on the chart starts at 0% on the first available quote on or after the subscription date. This measures the fund's NAV change in its quote currency, excluding investor cash flows, personal fees, and currency conversion. The holdings table shows the quote date range.
 
-Imports and price history stay in `investments/portfolio.sqlite3` under the private data directory. The app copies the extracted values only, leaving the original PDFs with you. NAV updates are file imports, with no account connection or online price service required.
+### Spuerkeess S-Pension
+
+In **Investments → Pension plan**, import a text-based Spuerkeess *Extrait S-Pension* PDF for one contract invested in LUX-PENSION 100%. A bundle can contain several statements. The importer skips unrelated pages and deduplicates statements by date. The dashboard charts the reported contract value and the change in EUR unit price from the earliest imported statement. The documented contribution total covers the imported statements. The statement history shows the dates and amounts behind the charts.
+
+Both providers' imports and price history stay in `investments/portfolio.sqlite3` under the private data directory. The app copies the extracted values only, leaving the original PDFs with you. NAV updates are file imports, with no account connection or online price service required.
 
 To migrate a compatible installation, back up its private `data/`, preserve the relative paths in [the data-path map](config/paths.py), and copy the records privately. You can alternatively set `UTILITIES_DATA_DIR` in the new configuration to the absolute path of your existing private data directory. Configure credentials privately and compare the record counts and totals before switching over.
 

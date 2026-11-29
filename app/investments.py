@@ -1,4 +1,4 @@
-"""Import Copernico statements and request forms into a private local ledger."""
+"""Import investment statements, requests and prices into a private local ledger."""
 from __future__ import annotations
 
 from contextlib import closing, contextmanager
@@ -32,6 +32,14 @@ ORDER_TYPES = {
     "rimborso totale": "Full redemption",
     "sottoscrizione": "Subscription",
 }
+PENSION_HEADER = re.compile(r"^Extrait S-Pension$", re.I | re.M)
+PENSION_CONTRACT = re.compile(r"^concerne:\s*contrat S-Pension n[°º]\s*(\d[\d. /-]*)$", re.I | re.M)
+PENSION_VALUE = re.compile(
+    rf"^Valeur actuelle du contrat S-Pension au (\d{{2}}\.\d{{2}}\.\d{{4}})\s*:\s*({ITALIAN_NUMBER}) EUR$",
+    re.I | re.M,
+)
+PENSION_CONTRIBUTION = re.compile(rf"^Montant du versement\s*:\s*({ITALIAN_NUMBER}) EUR$", re.M)
+PENSION_NAV = re.compile(rf"^Prix d[’']une part\s*:\s*({ITALIAN_NUMBER}) EUR$", re.M)
 
 
 def italian_day(value):
@@ -42,13 +50,14 @@ def italian_amount(value):
     return value.replace(".", "").replace(",", ".")
 
 
-def copernico_pdf(content):
+def pdf_pages(content):
     with pdfplumber.open(BytesIO(content)) as pdf:
-        lines = [
-            " ".join(line.split())
-            for page in pdf.pages
-            for line in (page.extract_text() or "").splitlines()
-        ]
+        for page in pdf.pages:
+            yield [" ".join(line.split()) for line in (page.extract_text() or "").splitlines()]
+
+
+def copernico_pdf(content):
+    lines = [line for page in pdf_pages(content) for line in page]
     text = "\n".join(lines)
     statement_date = re.search(rf"\bData stampa\s*:\s*({ITALIAN_DATE})\b", text, re.I)
     if statement_date and "Controvalore in" in text and "FO FONDI" in text:
@@ -88,6 +97,37 @@ def copernico_pdf(content):
     raise ValueError("Choose a Copernico position statement or a Modulo Unico Fondi request. Recommendations and MiFID profiles do not contain new ledger entries.")
 
 
+def pension_pdf(content):
+    records = {}
+    contracts = set()
+    for index, lines in enumerate(pdf_pages(content), start=1):
+        text = "\n".join(lines)
+        if not PENSION_HEADER.search(text):
+            continue
+        contract = PENSION_CONTRACT.search(text)
+        values = PENSION_VALUE.findall(text)
+        contributions = PENSION_CONTRIBUTION.findall(text)
+        prices = PENSION_NAV.findall(text)
+        subscriptions = [line.upper() for line in lines if line.startswith("Souscription ")]
+        if (not contract or len(values) != 1 or len(contributions) != 1 or len(prices) != 1
+                or subscriptions != ["SOUSCRIPTION LUX-PENSION 100%"]):
+            raise ValueError(f"Page {index} needs one LUX-PENSION 100% contribution, unit price and contract value.")
+        contracts.add(re.sub(r"\D", "", contract[1]))
+        stamp, value = values[0]
+        day = italian_day(stamp.replace(".", "/"))
+        record = tuple(italian_amount(amount) for amount in (value, contributions[0], prices[0]))
+        contract_value, contribution, nav = map(Decimal, record)
+        if contract_value < 0 or contribution <= 0 or nav <= 0:
+            raise ValueError(f"Invalid pension amounts on page {index}.")
+        if records.setdefault(day, record) != record:
+            raise ValueError(f"The pension statements have conflicting values for {day}.")
+    if not records:
+        raise ValueError("Choose a text-based Spuerkeess S-Pension statement PDF.")
+    if len(contracts) != 1:
+        raise ValueError("Choose statements for one S-Pension contract.")
+    return sha256(contracts.pop().encode()).hexdigest(), records
+
+
 @contextmanager
 def ledger(*, write=False):
     folder = load_settings().paths.data_dir / "investments"
@@ -107,6 +147,10 @@ def ledger(*, write=False):
                 CREATE TABLE IF NOT EXISTS quotes (
                     isin TEXT NOT NULL, day TEXT NOT NULL, nav REAL NOT NULL,
                     currency TEXT NOT NULL, source TEXT NOT NULL, PRIMARY KEY (isin, day)
+                );
+                CREATE TABLE IF NOT EXISTS pension_statements (
+                    day TEXT PRIMARY KEY, contract_hash TEXT NOT NULL, value TEXT NOT NULL,
+                    contribution TEXT NOT NULL, nav TEXT NOT NULL
                 );
             """)
         else:
@@ -129,7 +173,23 @@ def import_pdf(content):
             return f"Imported {len(rows)} positions from the {day} statement."
         digest = sha256(f"{day}:{payload}".encode()).hexdigest()
         inserted = db.execute("INSERT OR IGNORE INTO requests VALUES (?, ?, ?)", (digest, day, payload))
-        return f"Imported {len(rows)} requests as unconfirmed." if inserted.rowcount else "This request form is already imported."
+        return f"Imported {len(rows)} order requests." if inserted.rowcount else "This request form is already imported."
+
+
+def import_pension_pdf(content):
+    contract_hash, records = pension_pdf(content)
+    with ledger(write=True) as db:
+        contract = db.execute("SELECT contract_hash FROM pension_statements LIMIT 1").fetchone()
+        if contract and contract[0] != contract_hash:
+            raise ValueError("This installation already tracks a different S-Pension contract.")
+        existing = {day: (value, contribution, nav) for day, value, contribution, nav in db.execute(
+            "SELECT day, value, contribution, nav FROM pension_statements"
+        )}
+        if any(day in existing and existing[day] != record for day, record in records.items()):
+            raise ValueError("These pension statements conflict with amounts already saved for the same date.")
+        new = [(day, contract_hash, *record) for day, record in records.items() if day not in existing]
+        db.executemany("INSERT INTO pension_statements VALUES (?, ?, ?, ?, ?)", new)
+    return f"Imported {len(new):,} pension statements." if new else "These pension statements are already imported."
 
 
 def import_nav(content):
@@ -170,7 +230,46 @@ def import_nav(content):
     return f"Saved {len(quotes):,} NAV observations."
 
 
-def overview(_query):
+def pension_overview():
+    with ledger() as db:
+        ready = db is not None and db.execute(
+            "SELECT 1 FROM sqlite_master WHERE name = 'pension_statements'"
+        ).fetchone()
+        rows = db.execute(
+            "SELECT day, value, contribution, nav FROM pension_statements ORDER BY day"
+        ).fetchall() if ready else []
+    if not rows:
+        return {"statements": [], "figures": []}
+
+    dates, values, contributions, prices = zip(*rows)
+    baseline = Decimal(prices[0])
+    returns = [float(100 * (Decimal(price) / baseline - 1)) for price in prices]
+    figures = []
+    if len(rows) > 1:
+        balance = go.Figure(layout=dict(
+            title="Pension contract value", yaxis_title="EUR",
+            meta={"timeline": True, "glossary": "The contract value reported on each statement date. Changes include contributions and market movements. Some months may be missing."},
+        ))
+        balance.add_scatter(name="Contract value", mode="lines", x=dates, y=list(map(float, values)))
+        performance = go.Figure(layout=dict(
+            title="LUX-PENSION fund performance", yaxis_title="NAV change (%)",
+            meta={"timeline": True, "glossary": "Change in the fund’s EUR unit price since the earliest imported statement. Personal contributions and fees are excluded."},
+        ))
+        performance.add_scatter(name="LUX-PENSION 100%", mode="lines", x=dates, y=returns)
+        figures = [balance, performance]
+    return {
+        "statements": [dict(day=day, value=value, contribution=contribution, nav=nav)
+                       for day, value, contribution, nav in reversed(rows)],
+        "documented_contributions": str(sum(map(Decimal, contributions))),
+        "fund_change": returns[-1] if figures else None,
+        "first_day": dates[0],
+        "figures": figures,
+    }
+
+
+def overview(query):
+    if query.get("provider") == "pension":
+        return pension_overview()
     with ledger() as db:
         statements = [] if db is None else db.execute("SELECT * FROM statements ORDER BY day").fetchall()
         requests = [] if db is None else db.execute("SELECT day, entries FROM requests ORDER BY day DESC, digest").fetchall()

@@ -103,6 +103,58 @@ def test_investment_imports_distinguish_orders_and_start_nav_at_subscription(mon
     assert [round(value) for value in chart["series"][0]["points"]] == [0, 20]
 
 
+def test_pension_import_preserves_statement_dates_and_separates_nav_from_value(monkeypatch):
+    def statement(day, value, nav, contract="0000000000/01"):
+        return (
+            f"Extrait S-Pension\nconcerne: contrat S-Pension n° {contract}\n"
+            f"Souscription LUX-PENSION 100%\nMontant du versement : 100,00 EUR\n"
+            f"Prix d’une part : {nav} EUR\n"
+            f"Valeur actuelle du contrat S-Pension au {day} : {value} EUR"
+        )
+
+    first = statement("10.01.2025", "100,00", "200,00")
+    latest = statement("10.04.2025", "300,00", "250,00")
+    sources = {
+        b"%PDF-bundle": [latest, "Unrelated bank activity mentioning S-Pension", first, first],
+        b"%PDF-conflict": [statement("10.04.2025", "900,00", "250,00")],
+        b"%PDF-other-contract": [statement("10.05.2025", "400,00", "250,00", "0000000000/02")],
+        b"%PDF-malformed": [first, "Extrait S-Pension\nMissing figures"],
+    }
+    monkeypatch.setattr(investments.pdfplumber, "open", lambda stream: nullcontext(SimpleNamespace(
+        pages=[SimpleNamespace(extract_text=lambda page=page: page) for page in sources[stream.getvalue()]]
+    )))
+    app = dashboard.create_app(key=EXAMPLE)
+    view = "/api/view/investments"
+    path = "/api/write/pension-pdf"
+    query = "provider=pension"
+    post = {"method": "POST", "headers": {"x-utilities-action": "dashboard"}}
+    with investments.ledger(write=True) as db:
+        db.execute("DROP TABLE pension_statements")  # Existing Copernico-only ledger.
+    assert json.loads(request(app, view, query=query)[1]) == {"statements": [], "figures": []}
+    assert request(app, view, query=query, headers={"authorization": ""})[0] == 401
+    assert request(app, path, method="POST", headers={**post["headers"], "authorization": ""})[0] == 401
+    assert request(app, path, body=b"%PDF-malformed", **post)[0] == 400
+    assert json.loads(request(app, view, query=query)[1])["statements"] == []
+    status, body = request(app, path, body=b"%PDF-bundle", **post)
+    assert status == 200 and "2 pension statements" in json.loads(body)["message"]
+    status, body = request(app, path, body=b"%PDF-bundle", **post)
+    assert status == 200 and "already imported" in json.loads(body)["message"]
+    assert request(app, path, body=b"%PDF-conflict", **post)[0] == 400
+    assert request(app, path, body=b"%PDF-other-contract", **post)[0] == 400
+
+    status, body = request(app, view, query=query)
+    data = json.loads(body)
+    assert status == 200 and b"0000000000/01" not in body
+    assert [row["day"] for row in data["statements"]] == ["2025-04-10", "2025-01-10"]
+    assert data["statements"][0]["value"] == "300.00"
+    assert data["documented_contributions"] == "200.00" and data["fund_change"] == 25
+    value, nav = data["figures"]
+    assert value["categories"] == nav["categories"] == ["2025-01-10", "2025-04-10"]
+    assert value["series"][0]["points"] == [100, 300]
+    assert nav["series"][0]["points"] == [0, 25]
+    assert json.loads(request(app, view)[1])["positions"] == []
+
+
 def test_native_dashboard_loads_external_data_directory(monkeypatch, tmp_path):
     target = tmp_path / "private"
     monkeypatch.delenv("UTILITIES_DATA_DIR", raising=False)

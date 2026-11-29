@@ -201,13 +201,16 @@ async def write_view(request: Request):
     try:
         if action == "refresh":
             return JSONResponse(await run_in_threadpool(refresh))
-        if action in {"investment-pdf", "investment-nav"}:
-            pdf = action == "investment-pdf"
+        investment_importers = {"investment-pdf": investments.import_pdf,
+                                "investment-nav": investments.import_nav,
+                                "pension-pdf": investments.import_pension_pdf}
+        if action in investment_importers:
+            pdf = action != "investment-nav"
             content = await bounded_body(request, MAX_PDF if pdf else 2 * 1024 * 1024)
             if pdf and not content.startswith(b"%PDF-"):
-                raise ClientInput("Choose a Copernico PDF.")
+                raise ClientInput("Choose a PDF statement or form.")
             try:
-                message = await run_in_threadpool(investments.import_pdf if pdf else investments.import_nav, content)
+                message = await run_in_threadpool(investment_importers[action], content)
             except ValueError as exc:
                 raise ClientInput(str(exc)) from None
             return JSONResponse({"message": message})

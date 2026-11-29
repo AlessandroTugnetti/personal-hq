@@ -107,9 +107,9 @@ button:disabled { opacity: .62; cursor: wait; }
 .panel, .data { padding: var(--space-3) var(--space-4); margin: 0; }
 form { display: flex; flex-wrap: wrap; gap: .7rem; align-items: end; }
 .view-controls { display: flex; flex-wrap: wrap; gap: .65rem 1rem; align-items: center; margin-bottom: var(--space-4); }
-#utility-tabs { display: flex; width: max-content; }
-#utility-tabs .chart-tab { min-height: 40px; padding: .35rem .85rem; }
-#utility-tabs .chart-tab[aria-pressed="true"] { color: var(--text); background: var(--control-bg); }
+:is(#utility-tabs, #investment-tabs) { display: flex; width: max-content; }
+:is(#utility-tabs, #investment-tabs) .chart-tab { min-height: 40px; padding: .35rem .85rem; }
+:is(#utility-tabs, #investment-tabs) .chart-tab[aria-pressed="true"] { color: var(--text); background: var(--control-bg); }
 #range-error { margin: 0; }
 details > form { margin-top: .75rem; }
 summary { cursor: pointer; font-weight: 580; }
@@ -131,6 +131,8 @@ input[type=file] { width: min(22rem, 100%); }
 .investment-charts .plot { height: clamp(20rem, 36vw, 28rem); }
 .investment-panel { margin-block: var(--space-4); }
 .investment-panel h2 { font-size: 1.05rem; margin-bottom: .6rem; }
+.investment-panel summary { cursor: pointer; font-weight: 600; }
+.investment-panel details[open] .investment-scroll { margin-top: .6rem; }
 .investment-scroll { overflow-x: auto; }
 .investment-scroll table { width: 100%; min-width: 38rem; border-collapse: collapse; font-variant-numeric: tabular-nums; }
 .investment-scroll :is(th, td) { border-bottom: 1px solid var(--border-color); padding: .7rem; text-align: start; vertical-align: top; }

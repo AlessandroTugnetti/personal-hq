@@ -90,6 +90,13 @@ for (const tab of utilityTabs.querySelectorAll("button")) {
   };
 }
 
+const investmentTabs = byId("investment-tabs");
+for (const tab of investmentTabs.querySelectorAll("button")) {
+  tab.onclick = () => {
+    if (tab.dataset.provider !== activeParams.get("provider")) openView("investments", {provider: tab.dataset.provider});
+  };
+}
+
 function showContracts(contracts, output) {
   if (!contracts.length) return;
   const strip = element("section", undefined, "contract-strip");
@@ -383,7 +390,12 @@ function showTasks(tasks, root) {
   root.append(panel);
 }
 
-function investmentActions() {
+function investmentActions(pension) {
+  if (pension) {
+    const pdf = field("file", "Spuerkeess S-Pension statement PDF", "file", "", true);
+    return [actionForm("Import pension statements", [pdf], (values) =>
+      submitAction("pension-pdf", values.get("file"), "application/pdf"))];
+  }
   const pdf = field("file", "Copernico statement or request in PDF", "file", "", true);
   const csv = field("file", "CSV with isin, date, nav, currency and optional source", "file", "", true);
   csv.querySelector("input").accept = "text/csv,.csv";
@@ -393,7 +405,7 @@ function investmentActions() {
   ];
 }
 
-function investmentTable(title, headings, entries, output) {
+function investmentTable(title, headings, entries, output, {collapsed = false} = {}) {
   const panel = element("section", undefined, "card panel investment-panel");
   const scroll = element("div", undefined, "investment-scroll");
   scroll.tabIndex = 0;
@@ -412,13 +424,45 @@ function investmentTable(title, headings, entries, output) {
     for (const value of entry) row.insertCell().append(value);
   }
   scroll.append(table);
-  panel.append(element("h2", title), scroll);
+  if (collapsed) {
+    const details = element("details");
+    details.append(element("summary", title), scroll);
+    panel.append(details);
+  } else {
+    panel.append(element("h2", title), scroll);
+  }
   output.append(panel);
 }
 
 const euros = new Intl.NumberFormat(undefined, {style: "currency", currency: "EUR"});
 const navPercent = new Intl.NumberFormat(undefined, {style: "percent", signDisplay: "exceptZero", maximumFractionDigits: 2});
 const unitCount = new Intl.NumberFormat(undefined, {maximumFractionDigits: 6});
+
+function showPensionSummary(data, output) {
+  const latest = data.statements[0];
+  if (!latest) {
+    output.append(element("p", "Import your Spuerkeess S-Pension statements to see contract value and LUX-PENSION fund performance.", "card panel"));
+    return;
+  }
+  const tiles = element("div", undefined, "tiles");
+  showTiles(tiles, {
+    "Latest contract value": {value: euros.format(latest.value), detail: `Statement dated ${latest.day}`},
+    "Documented contributions": {value: euros.format(data.documented_contributions), detail: `From ${data.statements.length} imported statements`},
+    "Fund NAV change": {
+      value: data.fund_change == null ? "—" : navPercent.format(data.fund_change / 100),
+      detail: data.fund_change == null ? "Requires a second statement" : `Since ${data.first_day} · LUX-PENSION`,
+    },
+  });
+  output.append(tiles);
+}
+
+function showPensionRecords(data, output) {
+  if (!data.statements.length) return;
+  const entries = data.statements.map(({day, value, contribution, nav}) => [
+    day, euros.format(value), euros.format(contribution), euros.format(nav),
+  ]);
+  investmentTable("Statement history", ["Date", "Contract value", "Contribution", "Unit price"], entries, output, {collapsed: true});
+}
 
 function showInvestmentSummary(data, output) {
   if (!data.statement_day) {
@@ -471,9 +515,9 @@ function showInvestmentRecords(data, output) {
       const fund = element("div", undefined, "investment-fund");
       fund.append(element("strong", row.name), element("small", row.isin));
       return [monthLabel(row.day), fund, row.kind, Number(row.amount) ? euros.format(row.amount) : "Unspecified",
-        row.units == null ? "Unspecified" : unitCount.format(row.units), "Execution unconfirmed"];
+        row.units == null ? "Unspecified" : unitCount.format(row.units)];
     });
-    investmentTable("Order requests", ["Requested", "Fund / share class", "Type", "Amount", "Units", "Status"], entries, output);
+    investmentTable("Order requests", ["Requested", "Fund / share class", "Type", "Amount", "Units"], entries, output);
   }
 }
 
@@ -484,8 +528,11 @@ async function display() {
   const next = ["vehicle", "investments"].includes(section) ? section : "utilities";
   const vehicle = next === "vehicle";
   const utility = next === "utilities";
+  const investing = next === "investments";
+  const pension = investing && params.get("provider") === "pension";
   if (utility) params.set("kind", params.get("kind") === "gas" ? "gas" : "electricity");
   else params.delete("view");
+  if (investing) params.set("provider", pension ? "pension" : "copernico");
   if (next !== current || params.get("kind") !== activeParams?.get("kind")) selectedPeriod = undefined;
   current = next;
   activeParams = params;
@@ -506,9 +553,14 @@ async function display() {
   for (const tab of utilityTabs.querySelectorAll("button")) {
     tab.setAttribute("aria-pressed", String(tab.dataset.kind === params.get("kind")));
   }
-  if (current !== controlKey) {
-    controlKey = current;
-    byId("actions").replaceChildren(...(vehicle ? vehicleActions() : utility ? [] : investmentActions()));
+  investmentTabs.hidden = !investing;
+  for (const tab of investmentTabs.querySelectorAll("button")) {
+    tab.setAttribute("aria-pressed", String(tab.dataset.provider === params.get("provider")));
+  }
+  const nextControls = investing ? params.get("provider") : next;
+  if (nextControls !== controlKey) {
+    controlKey = nextControls;
+    byId("actions").replaceChildren(...(vehicle ? vehicleActions() : utility ? [] : investmentActions(pension)));
   }
   const output = byId("output");
   clearDashboardCharts(output);
@@ -532,7 +584,7 @@ async function display() {
       history.append(header);
       output.append(history);
     }
-    if (next === "investments") showInvestmentSummary(data, output);
+    if (investing) (pension ? showPensionSummary : showInvestmentSummary)(data, output);
     if (data.message) history.append(element("p", data.message, "card panel"));
     if (data.metrics) {
       const tiles = element("div", undefined, "tiles");
@@ -543,12 +595,12 @@ async function display() {
     if (data.tasks) showTasks(data.tasks, output);
     const figures = (data.figures ?? []).filter((figure) => figure.series.length);
     if (figures.length) {
-      const grid = element("div", undefined, next === "investments" ? "charts-grid investment-charts" : "charts-grid");
+      const grid = element("div", undefined, investing ? "charts-grid investment-charts" : "charts-grid");
       history.append(grid);
       await renderDashboardCharts(grid, figures, cancelled);
     }
     if (cancelled()) return;
-    if (next === "investments") showInvestmentRecords(data, output);
+    if (investing) (pension ? showPensionRecords : showInvestmentRecords)(data, output);
     byId("chart-status").textContent = "Records loaded.";
   } catch (error) {
     if (!cancelled()) note(error.message, true);
