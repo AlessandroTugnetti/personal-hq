@@ -41,6 +41,8 @@ def chart_data(figure):
         })
         if trace.name in measure_units:
             series[-1]["unit"] = measure_units[trace.name]
+        if not bar and trace.line.shape == "hv":
+            series[-1]["step"] = "end"
     labels = list(categories)
     if labels and all(label[:4].isdigit() and label[4:5] == "-" for label, _ in labels):
         labels.sort()
@@ -50,6 +52,10 @@ def chart_data(figure):
     axes = [layout.yaxis.title.text or ""]
     if any(item["axis"] == 1 for item in series):
         axes.append(layout.yaxis2.title.text or "")
-    return {"title": layout.title.text or "", "glossary": metadata.get("glossary"),
+    chart = {"title": layout.title.text or "", "glossary": metadata.get("glossary"),
             "timeline": metadata.get("timeline", False), "axes": axes,
             "categories": [label for label, _ in labels], "series": series}
+    for option in ("budget", "day_ticks"):
+        if metadata.get(option):
+            chart[option] = True
+    return chart

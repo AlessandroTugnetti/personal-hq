@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from collections import Counter, defaultdict
 from contextlib import closing, contextmanager
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from decimal import Decimal
 from hashlib import sha256
 from io import StringIO
@@ -335,9 +335,54 @@ def statement_months(first, last):
         cursor = date(cursor.year + (cursor.month == 12), cursor.month % 12 + 1, 1)
 
 
+def cash_flow_chart(monthly, history):
+    months = list(statement_months(min(monthly) + "-01", max(monthly) + "-01"))
+    if history != "all":
+        months = months[-int(history):]
+    values = [monthly.get(month, (None, None)) for month in months]
+    figure = go.Figure(layout=dict(title="Monthly cash flow", yaxis_title="EUR",
+        yaxis2={"title": "% of income"}, barmode="group", meta={
+            "budget": True,
+            "glossary": "Booked income and expenses. The line shows spending as a share of income. Months with no income have no ratio. Gaps indicate months without imported records. Transfers between your accounts, current investment movements and pension credits awaiting reconciliation are excluded."}))
+    figure.add_bar(name="Income", x=months, y=[income / 100 if income is not None else None for income, _ in values])
+    figure.add_bar(name="Expenses", x=months, y=[expenses / 100 if expenses is not None else None for _, expenses in values])
+    figure.add_scatter(name="Expenses / income", x=months, mode="lines", yaxis="y2",
+                       y=[100 * expenses / income if income else None for income, expenses in values])
+    return figure
+
+
+def month_pace_chart(month, periods, daily):
+    start = date.fromisoformat(month + "-01")
+    following = date(start.year + (start.month == 12), start.month % 12 + 1, 1)
+    last = max(date.fromisoformat(last) for first, last in periods
+               if first < following.isoformat() and last >= start.isoformat())
+    end = min(last, following - timedelta(days=1))
+    days = []
+    totals = [[], []]
+    running = [0, 0]
+    for offset in range((end - start).days + 1):
+        stamp = (start + timedelta(days=offset)).isoformat()
+        days.append(stamp)
+        for direction, amount in enumerate(daily.get(stamp, (0, 0))):
+            running[direction] += amount
+            totals[direction].append(running[direction] / 100)
+    figure = go.Figure(layout=dict(title="Income and spending by day", yaxis_title="EUR", meta={
+        "budget": True, "day_ticks": True,
+        "glossary": "Running total of recorded income and spending in the selected month. Flat stretches mean no new bookings in the imported data. The chart ends on the latest date covered by those imports."}))
+    for label, values in zip(("Income", "Expenses"), totals):
+        if len(days) == 1:
+            figure.add_bar(name=label, x=days, y=values)
+        else:
+            figure.add_scatter(name=label, x=days, y=values, mode="lines", line_shape="hv")
+    return figure
+
+
 def overview(query):
     account = query.get("account") or ""
     month = query.get("month") or ""
+    history = query.get("history") or "12"
+    if history not in {"6", "12", "all"}:
+        raise ValueError("Choose 6 months, 12 months, or all history.")
     with ledger() as db:
         accounts = [] if db is None else [dict(row) for row in db.execute("SELECT * FROM accounts ORDER BY name, id")]
         if account and all(item["id"] != account for item in accounts):
@@ -353,24 +398,25 @@ def overview(query):
     month = month or max(months, default="")
     if month and month not in months:
         raise ValueError("Choose a month with bank records.")
+    categories = (Counter(), Counter())
+    daily = defaultdict(lambda: [0, 0])
     for row in rows:
         cents, category, day = row["cents"], row["category"], row["day"]
         direction = 0 if cents > 0 else 1
         stamp = day[:7]
         if category not in (TRANSFER, PENDING_PENSION) and category not in INVESTMENTS:
             monthly[stamp][direction] += abs(cents)
+            if stamp == month:
+                categories[direction][category] += abs(cents)
+                daily[day][direction] += abs(cents)
     figures = []
     if monthly:
-        x = [f"{stamp}-01" for stamp in monthly]
-        trend = go.Figure(layout=dict(title="Monthly income and expenses", yaxis_title="EUR",
-            yaxis2={"title": "Expenses / income (%)"}, barmode="group",
-            meta={"glossary": "Booked amounts by month. Transfers between owned accounts, investment movements and possible pension credits pending reconciliation are excluded. Uncategorized transactions are included until reviewed. The line shows expenses as a percentage of income and is blank when income is zero."}))
-        trend.add_bar(name="Income", x=x, y=[income / 100 for income, _ in monthly.values()])
-        trend.add_bar(name="Expenses", x=x, y=[expenses / 100 for _, expenses in monthly.values()])
-        trend.add_scatter(name="Expenses / income", x=x, mode="lines", yaxis="y2",
-                          y=[100 * expenses / income if income else None for income, expenses in monthly.values()])
-        figures.append(trend)
+        figures = [cash_flow_chart(monthly, history), month_pace_chart(month, periods, daily)]
+    breakdown = {label: [dict(name=name, amount=cents / 100)
+                         for name, cents in sorted(totals.items(), key=lambda item: (-item[1], item[0]))]
+                 for label, totals in zip(("income", "expenses"), categories)}
     income, expenses = monthly.get(month, [0, 0])
-    return dict(accounts=accounts, account=account, months=list(reversed(monthly)), month=month,
+    return dict(accounts=accounts, account=account, months=list(reversed(monthly)), month=month, history=history,
+                breakdown=breakdown,
                 income=income / 100, expenses=expenses / 100, net=(income - expenses) / 100,
                 ratio=100 * expenses / income if income else None, figures=figures)

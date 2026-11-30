@@ -480,6 +480,69 @@ function budgetActions() {
   ];
 }
 
+const budgetPalettes = {
+  expenses: ["#a497fd", "#f6b477", "#69b3f9", "#ef8b9f", "#e3d27a", "#92d6b3", "#98a7bd"],
+  income: ["#48d8b4", "#71b5ff", "#c0a5f3", "#ecd27c", "#e69da6", "#9dd2d9", "#98a7bd"],
+};
+
+function budgetBreakdown(direction, total, categories) {
+  const title = direction === "expenses" ? "Expenses" : "Income";
+  const card = element("section", undefined, "card budget-category-card");
+  card.append(element("h2", `${title} by category`));
+  if (!categories.length) {
+    card.append(element("p", `No ${title.toLowerCase()} recorded for this month.`, "muted budget-empty"));
+    return card;
+  }
+  const body = element("div", undefined, "budget-category-body");
+  const ring = element("div", undefined, "budget-ring");
+  ring.setAttribute("aria-hidden", "true");
+  const center = element("div", undefined, "budget-ring-center");
+  const sum = element("strong");
+  const caption = element("span");
+  center.append(sum, caption);
+  ring.append(center);
+  const list = element("ul", undefined, "budget-category-list");
+  const palette = budgetPalettes[direction];
+  const buttons = [];
+  let selected = -1;
+  const showCategory = (active) => {
+    let start = 0;
+    const segments = categories.map(({amount}, index) => {
+      const finish = index === categories.length - 1 ? 100 : start + 100 * amount / total;
+      const color = active < 0 || active === index ? palette[index % palette.length] : "#344258";
+      const segment = `${color} ${start}% ${finish}%`;
+      start = finish;
+      return segment;
+    });
+    ring.style.backgroundImage = categories.length === 1 ? "none" : `conic-gradient(${segments.join(", ")})`;
+    ring.style.backgroundColor = palette[0];
+    sum.textContent = euros.format(categories[active]?.amount ?? total);
+    caption.textContent = categories[active]?.name ?? `Total ${title.toLowerCase()}`;
+  };
+  for (const [index, {name, amount}] of categories.entries()) {
+    const dot = element("span", undefined, "budget-swatch");
+    dot.style.backgroundColor = palette[index % palette.length];
+    const row = element("button", undefined, "budget-category-row");
+    row.type = "button";
+    row.setAttribute("aria-pressed", "false");
+    row.append(dot, element("span", name, "budget-category-name"),
+      element("strong", euros.format(amount)), element("span", percent.format(amount / total), "budget-category-share"));
+    row.onclick = () => {
+      selected = selected === index ? -1 : index;
+      buttons.forEach((item, i) => item.setAttribute("aria-pressed", String(i === selected)));
+      showCategory(selected);
+    };
+    const item = element("li");
+    item.append(row);
+    list.append(item);
+    buttons.push(row);
+  }
+  showCategory(-1);
+  body.append(ring, list);
+  card.append(body);
+  return card;
+}
+
 function showBudgetSummary(data, output) {
   if (!data.accounts.length) {
     output.append(element("p", "Import a Spuerkeess EUR bank statement or a transactions CSV to start your budget.", "card panel"));
@@ -490,11 +553,11 @@ function showBudgetSummary(data, output) {
     ["", "All accounts"], ...data.accounts.map(({id, name}) => [id, name]),
   ]), data.account);
   const month = field("month", "Month", Object.fromEntries(
-    data.months.map((stamp) => [stamp, monthName.format(new Date(stamp + "-01"))])), data.month);
-  account.querySelector("select").onchange = (event) => openView("budget", {account: event.target.value});
-  month.querySelector("select").onchange = (event) => openView("budget", {account: data.account, month: event.target.value});
+    data.months.map((stamp) => [stamp, monthLabel(stamp)])), data.month);
+  account.querySelector("select").onchange = (event) => openView("budget", {account: event.target.value, history: data.history});
+  month.querySelector("select").onchange = (event) => openView("budget", {account: data.account, month: event.target.value, history: data.history});
   filters.append(account, month);
-  const tiles = element("div", undefined, "tiles");
+  const tiles = element("div", undefined, "tiles budget-metrics");
   showTiles(tiles, {
     "Income": {value: euros.format(data.income)},
     "Expenses": {value: euros.format(data.expenses)},
@@ -502,7 +565,21 @@ function showBudgetSummary(data, output) {
     "Expenses / income": {value: data.ratio == null ? "Unavailable" : percent.format(data.ratio / 100),
       detail: data.ratio == null ? "No income recorded this month" : "Share of income spent"},
   });
-  output.append(filters, tiles);
+  const compositions = element("div", undefined, "budget-breakdowns");
+  for (const direction of ["expenses", "income"]) {
+    compositions.append(budgetBreakdown(direction, data[direction], data.breakdown[direction]));
+  }
+  output.append(filters, tiles, compositions);
+}
+
+function budgetHistory(data, output) {
+  const controls = element("div", undefined, "budget-chart-controls");
+  const range = field("history", "Cash-flow history", {6: "6 months", 12: "12 months", all: "All months"}, data.history);
+  range.querySelector("select").onchange = (event) => openView("budget", {
+    account: data.account, month: data.month, history: event.target.value,
+  });
+  controls.append(range);
+  output.append(controls);
 }
 
 function showPensionSummary(data, output) {
@@ -630,8 +707,7 @@ async function display() {
   const nextControls = investing ? params.get("provider") : next;
   if (nextControls !== controlKey) {
     controlKey = nextControls;
-    const controls = vehicle ? vehicleActions() : budgeting ? budgetActions()
-      : investing && !portfolio ? investmentActions(pension) : [];
+    const controls = vehicle ? vehicleActions() : investing && !portfolio ? investmentActions(pension) : [];
     byId("actions").replaceChildren(...controls);
   }
   const output = byId("output");
@@ -668,11 +744,17 @@ async function display() {
     if (data.tasks) showTasks(data.tasks, output);
     const figures = (data.figures ?? []).filter((figure) => figure.series.length);
     if (figures.length) {
-      const grid = element("div", undefined, investing || budgeting ? "charts-grid investment-charts" : "charts-grid");
+      if (budgeting) budgetHistory(data, history);
+      const grid = element("div", undefined, budgeting ? "charts-grid budget-charts" : investing ? "charts-grid investment-charts" : "charts-grid");
       history.append(grid);
       await renderDashboardCharts(grid, figures, cancelled);
     }
     if (cancelled()) return;
+    if (budgeting) {
+      const imports = element("div", undefined, "budget-imports");
+      imports.append(...budgetActions());
+      output.append(imports);
+    }
     if (investing) (portfolio ? showPortfolioRecords : pension ? showPensionRecords : showInvestmentRecords)(data, output);
     byId("chart-status").textContent = "Records loaded.";
   } catch (error) {

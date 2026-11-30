@@ -107,7 +107,11 @@ def test_budget_reconciles_import_and_updates_totals_without_double_counting_pen
     assert status == 200 and b"LU00" not in body
     assert (data["income"], data["expenses"], data["net"]) == (700, 40, 660)
     assert data["ratio"] == 100 * 40 / 700
-    assert not {"groups", "categories", "breakdown"}.intersection(data)
+    assert not {"groups", "categories"}.intersection(data)
+    assert data["breakdown"] == {
+        "income": [{"name": "Uncategorized", "amount": 700}],
+        "expenses": [{"name": "Uncategorized", "amount": 40}],
+    }
     assert b"Example purchase" not in body
     with budget.ledger() as db:
         income = db.execute(budget.ROWS + " WHERE cents = 70000").fetchone()

@@ -7,6 +7,9 @@ const resizeCharts = new ResizeObserver((entries) => {
   for (const {target} of entries) charts.get(target)?.resize();
 });
 const amountFormat = new Intl.NumberFormat(undefined, {maximumFractionDigits: 2});
+const euroTooltip = new Intl.NumberFormat(undefined, {style: "currency", currency: "EUR"});
+const ratioTooltip = new Intl.NumberFormat(undefined, {style: "percent", maximumFractionDigits: 1});
+const compactAmount = new Intl.NumberFormat(undefined, {notation: "compact", maximumFractionDigits: 1});
 
 const priceFormat = new Intl.NumberFormat(undefined, {minimumFractionDigits: 3, maximumFractionDigits: 3});
 
@@ -96,10 +99,11 @@ function chartOptions(figure) {
   const unit = figure.series[0]?.unit;
   const timeline = figure.timeline;
   const dayLabel = (value) => new Date(value).toISOString().slice(0, 10);
-  const pointerLabel = ({value}) => timeline ? dayLabel(value) : unit ? value : monthLabel(value);
+  const showDate = figure.day_ticks ? (value) => value.slice(8) : monthLabel;
+  const pointerLabel = ({value}) => timeline ? dayLabel(value) : unit || figure.day_ticks ? value : monthLabel(value);
   const format = unit === "€/L" ? priceFormat : amountFormat;
   return {
-  color: ["#41d9b6", "#9aabf1", "#ffbe72", "#f390a0", "#85c7ed", "#c6a8f7"],
+  color: figure.budget ? ["#48d8b4", "#a497fd", "#f6b477"] : ["#41d9b6", "#9aabf1", "#ffbe72", "#f390a0", "#85c7ed", "#c6a8f7"],
   useUTC: Boolean(timeline),
   animationDuration: matchMedia("(prefers-reduced-motion: reduce)").matches ? 0 : 280,
   textStyle: {fontFamily: "system-ui, sans-serif", color: "#a9b7c8"},
@@ -121,14 +125,15 @@ function chartOptions(figure) {
   xAxis: {
     type: timeline ? "time" : "category", data: timeline ? undefined : figure.categories,
     boundaryGap: timeline ? ["0%", "0%"] : figure.series.some((series) => series.type === "bar"),
-    axisLabel: {hideOverlap: true, color: "#a9b7c8", formatter: timeline ? (value) => monthLabel(dayLabel(value)) : monthLabel},
+    axisLabel: {hideOverlap: true, color: "#a9b7c8", formatter: timeline ? (value) => monthLabel(dayLabel(value)) : showDate},
     axisLine: {lineStyle: {color: "#3a4961"}},
     axisTick: {show: false},
     axisPointer: {lineStyle: {color: "#7585a0", type: "dashed"}, label: {formatter: pointerLabel}},
   },
   yAxis: figure.axes.map((axis, index) => ({
     type: "value", name: axis, nameTextStyle: {color: "#a9b7c8"},
-    axisLabel: {color: "#a9b7c8"},
+    axisLabel: {color: "#a9b7c8", formatter: figure.budget ?
+      (value) => `${compactAmount.format(value)}${index === 1 ? "%" : ""}` : undefined},
     splitLine: {show: index === 0, lineStyle: {color: "#29384c"}},
     min: figure.comparison ? 0 : undefined,
       max: figure.axisMaxima?.[index] ?? undefined,
@@ -142,14 +147,17 @@ function chartOptions(figure) {
     name: series.name, type: series.type,
     data: timeline ? series.points.flatMap((value, i) => value == null ? [] : [[Date.parse(figure.categories[i]), value]]) : series.points,
     yAxisIndex: series.axis ?? 0, stack: series.stack ?? undefined,
-    barMaxWidth: 28, itemStyle: series.type === "bar" ? {borderRadius: [3, 3, 0, 0]} : undefined,
+    barMaxWidth: figure.budget ? 22 : 28, itemStyle: series.type === "bar" ? {borderRadius: [3, 3, 0, 0]} : undefined,
+    tooltip: figure.budget ? {valueFormatter: (value) => value == null || value === "-" ? "No data" :
+      series.axis === 1 ? ratioTooltip.format(value / 100) : euroTooltip.format(value)} : undefined,
+    step: series.step,
     showSymbol: false,
     lineStyle: {
       width: series.reference ? 1 : index === 0 ? 3 : 2,
       type: series.reference || series.dashed ? "dashed" : "solid",
       opacity: series.opacity ?? 1,
     },
-    areaStyle: figure.comparison && index === 0 ? {opacity: 0.12} : undefined,
+    areaStyle: (figure.comparison || (figure.day_ticks && series.type === "line")) && index === 0 ? {opacity: 0.12} : undefined,
   })),
   };
 }
