@@ -21,6 +21,7 @@ from config.settings import load_settings
 UNCATEGORIZED = "Uncategorized"
 TRANSFER = "Transfer between own accounts"
 PENSION = "Investment · S-Pension"
+PENDING_PENSION = "Possible S-Pension credit · pending reconciliation"
 COPERNICO = "Investment · Copernico SIM"
 REIMBURSEMENTS = "Reimbursements"
 TUTORING = "Tutoring and babysitting"
@@ -34,7 +35,7 @@ CONFIRMED_COUNTERPARTY = "Confirmed counterparty"
 RECONCILE_COUNTERPARTY = "Confirmed counterparty, pending cross-account reconciliation"
 INVESTMENTS = {PENSION: "pension", COPERNICO: "copernico"}
 COMMON = (UNCATEGORIZED, TRANSFER, *INVESTMENTS)
-INCOME = (*COMMON, REIMBURSEMENTS, TUTORING, LEGACY_INVESTMENTS, "Salary", "Housing assistance", "Tax refund",
+INCOME = (*COMMON, PENDING_PENSION, REIMBURSEMENTS, TUTORING, LEGACY_INVESTMENTS, "Salary", "Housing assistance", "Tax refund",
           "Gifts and support", "Interest", "Other income")
 EXPENSES = (*COMMON, REIMBURSEMENTS, LEGACY_INVESTMENTS, FINES, "Housing", "Utilities", "Groceries", "Dining and canteen",
             "Transport", "Health", PSYCHOLOGY, DENTAL, "Education", "Shopping", "Subscriptions", "Cash withdrawal",
@@ -356,14 +357,14 @@ def overview(query):
         cents, category, day = row["cents"], row["category"], row["day"]
         direction = 0 if cents > 0 else 1
         stamp = day[:7]
-        if category != TRANSFER and category not in INVESTMENTS:
+        if category not in (TRANSFER, PENDING_PENSION) and category not in INVESTMENTS:
             monthly[stamp][direction] += abs(cents)
     figures = []
     if monthly:
         x = [f"{stamp}-01" for stamp in monthly]
         trend = go.Figure(layout=dict(title="Monthly income and expenses", yaxis_title="EUR",
             yaxis2={"title": "Expenses / income (%)"}, barmode="group",
-            meta={"glossary": "Booked amounts by month. Transfers between owned accounts and investment movements are excluded. Uncategorized transactions are included until reviewed. The line shows expenses as a percentage of income and is blank when income is zero."}))
+            meta={"glossary": "Booked amounts by month. Transfers between owned accounts, investment movements and possible pension credits pending reconciliation are excluded. Uncategorized transactions are included until reviewed. The line shows expenses as a percentage of income and is blank when income is zero."}))
         trend.add_bar(name="Income", x=x, y=[income / 100 for income, _ in monthly.values()])
         trend.add_bar(name="Expenses", x=x, y=[expenses / 100 for _, expenses in monthly.values()])
         trend.add_scatter(name="Expenses / income", x=x, mode="lines", yaxis="y2",
