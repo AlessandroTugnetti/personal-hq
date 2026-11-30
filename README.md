@@ -91,6 +91,8 @@ For other accounts, import a UTF-8 CSV with `account,date,description,amount`. U
 
 The account and month controls select monthly totals. The chart shows the selected account's imported history. Expenses divided by income measures the share of income spent, with a blank value when income is zero. Transfers between your own accounts and investment flows are excluded from the calculation. Uncategorized transactions are provisionally included. Transactions and their categories are stored in `budget/ledger.sqlite3` under the private data directory.
 
+Confirmed counterparty rules in the private ledger apply to past and future transfers for that account and payment direction. Matching uses the full normalized sender or recipient name without the payment memo or bank reference. Individual category overrides take precedence. A pending reconciliation flag keeps movements available for review when the other account's statements arrive.
+
 To migrate a compatible installation, back up its private `data/`, preserve the relative paths in [the data-path map](config/paths.py), and copy the records privately. You can alternatively set `UTILITIES_DATA_DIR` in the new configuration to the absolute path of your existing private data directory. Configure credentials privately and compare the record counts and totals before switching over.
 
 ## Development checks

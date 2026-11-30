@@ -22,12 +22,18 @@ UNCATEGORIZED = "Uncategorized"
 TRANSFER = "Transfer between own accounts"
 PENSION = "Investment · S-Pension"
 COPERNICO = "Investment · Copernico SIM"
+REIMBURSEMENTS = "Reimbursements"
+TUTORING = "Tutoring and babysitting"
+PSYCHOLOGY = "Health · Psychology"
+FINES = "Fines"
+CONFIRMED_COUNTERPARTY = "Confirmed counterparty"
+RECONCILE_COUNTERPARTY = "Confirmed counterparty, pending cross-account reconciliation"
 INVESTMENTS = {PENSION: "pension", COPERNICO: "copernico"}
 COMMON = (UNCATEGORIZED, TRANSFER, *INVESTMENTS)
-INCOME = (*COMMON, "Salary", "Housing assistance", "Tax refund", "Reimbursements",
+INCOME = (*COMMON, REIMBURSEMENTS, TUTORING, "Salary", "Housing assistance", "Tax refund",
           "Gifts and support", "Interest", "Other income")
-EXPENSES = (*COMMON, "Housing", "Utilities", "Groceries", "Dining and canteen", "Transport",
-            "Health", "Education", "Shopping", "Subscriptions", "Cash withdrawal",
+EXPENSES = (*COMMON, REIMBURSEMENTS, FINES, "Housing", "Utilities", "Groceries", "Dining and canteen",
+            "Transport", "Health", PSYCHOLOGY, "Education", "Shopping", "Subscriptions", "Cash withdrawal",
             "Bank fees", "Tax and government", "Gifts and support", "Other expenses")
 STAMP = r"\d{2}\.\d{2}\.\d{4}"
 IBAN = r"LU\d{2}(?: ?[A-Z0-9]{4}){4}"
@@ -38,6 +44,8 @@ MONEY = r"(\d+(?:[ .]\d{3})*,\d{2})([+-])"
 BALANCE = re.compile(rf"(Ancien|Nouveau) Solde {MONEY}")
 TRANSACTION = re.compile(rf"(\d{{2}}\.\d{{2}}\.\d{{2}}) (.+?) \d{{2}}\.\d{{2}}\.\d{{2}} {MONEY}")
 CSV_AMOUNT = re.compile(r"[+-]?\d{1,12}(?:\.\d{1,2})?")
+TRANSFER_PARTY = re.compile(r"VIREMENT\b.*? (?:DE LA PART DE|EN FAVEUR DE) (.+)")
+PARTY_TITLE = re.compile(r"^(?:MR AN MRS |(?:(?:M|MM|MME|MR|MRS) )+)")
 
 
 def digest(*parts):
@@ -48,6 +56,16 @@ def normalized(text):
     text = unicodedata.normalize("NFKD", text.upper())
     return " ".join("".join(char if char.isalnum() else " " for char in text
                             if not unicodedata.combining(char)).split())
+
+
+def counterparty_key(name):
+    return " ".join(sorted(PARTY_TITLE.sub("", normalized(name)).split()))
+
+
+def counterparty_override(rules, description, cents):
+    if rules and (match := TRANSFER_PARTY.fullmatch(normalized(description))):
+        return rules.get((counterparty_key(match[1]), cents > 0))
+    return None
 
 
 def account_identity(text, bank="Bank account"):
@@ -213,6 +231,11 @@ def ledger(*, write=False):
                     group_id TEXT NOT NULL, suggestion TEXT NOT NULL, reason TEXT NOT NULL
                 );
                 CREATE TABLE IF NOT EXISTS categories (group_id TEXT PRIMARY KEY, category TEXT NOT NULL);
+                CREATE TABLE IF NOT EXISTS counterparty_rules (
+                    account TEXT NOT NULL, party TEXT NOT NULL, incoming INTEGER NOT NULL,
+                    category TEXT NOT NULL, reason TEXT NOT NULL,
+                    PRIMARY KEY (account, party, incoming)
+                );
             """)
         else:
             db.execute("BEGIN")
@@ -225,6 +248,9 @@ def ledger(*, write=False):
 def save_import(periods):
     with ledger(write=True) as db:
         before = db.execute("SELECT COUNT(*) FROM transactions").fetchone()[0]
+        rules = defaultdict(dict)
+        for rule in db.execute("SELECT * FROM counterparty_rules"):
+            rules[rule["account"]][rule["party"], rule["incoming"]] = rule["category"], rule["reason"]
         for (account, name, first, last), rows in periods.items():
             db.execute("INSERT OR IGNORE INTO accounts VALUES (?, ?)", (account, name))
             db.execute("INSERT OR IGNORE INTO periods VALUES (?, ?, ?)", (account, first, last))
@@ -236,6 +262,7 @@ def save_import(periods):
                 duplicates[identity] += 1
                 suggestion, reason = classify(description, memo, cents, holder)
                 group = digest(account, normalized(description), normalized(memo), cents > 0, suggestion, reason)
+                suggestion, reason = counterparty_override(rules[account], description, cents) or (suggestion, reason)
                 db.execute("INSERT OR IGNORE INTO transactions VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
                            (digest(account, identity, duplicates[identity]), account, day,
                             description, memo, cents, group, suggestion, reason))
@@ -249,6 +276,31 @@ def import_pdf(content):
 
 def import_csv(content):
     return save_import(csv_rows(content))
+
+
+def set_counterparty_rules(account, assignments):
+    """Save private (name, incoming, category, reconcile) rules and apply them to existing records."""
+    rules = {}
+    for name, incoming, category, reconcile in assignments:
+        party = counterparty_key(name)
+        if not party or category not in (INCOME if incoming else EXPENSES):
+            raise ValueError("Choose a counterparty name and a category for its payment direction.")
+        value = category, RECONCILE_COUNTERPARTY if reconcile else CONFIRMED_COUNTERPARTY
+        if rules.setdefault((party, incoming), value) != value:
+            raise ValueError("Conflicting rules for the same counterparty and direction.")
+
+    with ledger(write=True) as db:
+        if not db.execute("SELECT 1 FROM accounts WHERE id = ?", (account,)).fetchone():
+            raise ValueError("Unknown account.")
+        db.executemany("""
+            INSERT INTO counterparty_rules VALUES (?, ?, ?, ?, ?)
+            ON CONFLICT(account, party, incoming) DO UPDATE SET
+                category = excluded.category, reason = excluded.reason
+        """, ((account, *key, *value) for key, value in rules.items()))
+        rows = db.execute("SELECT id, description, cents FROM transactions WHERE account = ?", (account,))
+        updates = [(*override, row["id"]) for row in rows
+                   if (override := counterparty_override(rules, row["description"], row["cents"]))]
+        db.executemany("UPDATE transactions SET suggestion = ?, reason = ? WHERE id = ?", updates)
 
 
 def set_category(group, category):

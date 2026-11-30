@@ -149,6 +149,48 @@ def test_budget_reconciles_import_and_updates_totals_without_double_counting_pen
     assert data["figures"][0]["series"][-1]["points"] == [100, 200, 150]
 
 
+def test_confirmed_counterparties_apply_to_existing_and_future_statements(monkeypatch):
+    iban = "LU00 0000 0000 0000 0001"
+
+    def statement(account, month, number, opening, closing, *payments):
+        return [
+            f"COMPTE COURANT EN EUR : IBAN {account}",
+            "TITULAIRE : EXAMPLE HOLDER",
+            f"Date Libellé Extrait {number} : 01.{month}.2025 - 28.{month}.2025 Date valeur Montant en EUR",
+            f"Ancien Solde {opening}+",
+            *payments,
+            f"Nouveau Solde {closing}+",
+        ]
+
+    initial = statement(iban, "01", "001", "0,00", "25,00",
+                        "08.01.25 VIREMENT DE LA PART DE MME EXAMPLE SENDER 08.01.25 25,00+")
+    later = statement(iban, "02", "002", "25,00", "88,00",
+                      "02.02.25 VIREMENT DE LA PART DE Sender Example 02.02.25 40,00+",
+                      "Communication : New purpose text",
+                      "06.02.25 VIREMENT INSTANTANE S-NET : 001-123456 EN FAVEUR DE Example Sender 06.02.25 12,00-",
+                      "09.02.25 VIREMENT DE LA PART DE Example Sender Junior 09.02.25 35,00+")
+    other = statement("LU00 0000 0000 0000 0002", "02", "001", "0,00", "5,00",
+                      "10.02.25 VIREMENT DE LA PART DE Example Sender 10.02.25 5,00+")
+    documents = {b"initial": [initial], b"later": [later, other]}
+    monkeypatch.setattr(budget, "pdf_pages", lambda content: iter(documents[content]))
+
+    assert "1 new bank" in budget.import_pdf(b"initial")
+    account, _ = budget.account_identity(iban)
+    budget.set_counterparty_rules(account, [
+        ("Example Sender", True, budget.REIMBURSEMENTS, True),
+        ("Example Sender", False, budget.REIMBURSEMENTS, True),
+    ])
+    assert "4 new bank" in budget.import_pdf(b"later")
+    assert "0 new bank" in budget.import_pdf(b"later")
+    with budget.ledger() as db:
+        rows = db.execute(budget.ROWS + " ORDER BY day").fetchall()
+    assert [row["category"] for row in rows] == [
+        budget.REIMBURSEMENTS, budget.REIMBURSEMENTS, budget.REIMBURSEMENTS,
+        budget.UNCATEGORIZED, budget.UNCATEGORIZED,
+    ]
+    assert [row["reason"] == budget.RECONCILE_COUNTERPARTY for row in rows] == [True, True, True, False, False]
+
+
 def test_investment_imports_distinguish_orders_and_start_nav_at_subscription(monkeypatch):
     app = dashboard.create_app(key=EXAMPLE)
     profiles = {
