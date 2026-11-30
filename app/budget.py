@@ -25,16 +25,20 @@ COPERNICO = "Investment · Copernico SIM"
 REIMBURSEMENTS = "Reimbursements"
 TUTORING = "Tutoring and babysitting"
 PSYCHOLOGY = "Health · Psychology"
+DENTAL = "Health · Dental"
+LEGACY_INVESTMENTS = "Legacy investment cash flows"
+INCOME_TAX = "Income tax payment"
+ADMINISTRATIVE_FEES = "Administrative fees"
 FINES = "Fines"
 CONFIRMED_COUNTERPARTY = "Confirmed counterparty"
 RECONCILE_COUNTERPARTY = "Confirmed counterparty, pending cross-account reconciliation"
 INVESTMENTS = {PENSION: "pension", COPERNICO: "copernico"}
 COMMON = (UNCATEGORIZED, TRANSFER, *INVESTMENTS)
-INCOME = (*COMMON, REIMBURSEMENTS, TUTORING, "Salary", "Housing assistance", "Tax refund",
+INCOME = (*COMMON, REIMBURSEMENTS, TUTORING, LEGACY_INVESTMENTS, "Salary", "Housing assistance", "Tax refund",
           "Gifts and support", "Interest", "Other income")
-EXPENSES = (*COMMON, REIMBURSEMENTS, FINES, "Housing", "Utilities", "Groceries", "Dining and canteen",
-            "Transport", "Health", PSYCHOLOGY, "Education", "Shopping", "Subscriptions", "Cash withdrawal",
-            "Bank fees", "Tax and government", "Gifts and support", "Other expenses")
+EXPENSES = (*COMMON, REIMBURSEMENTS, LEGACY_INVESTMENTS, FINES, "Housing", "Utilities", "Groceries", "Dining and canteen",
+            "Transport", "Health", PSYCHOLOGY, DENTAL, "Education", "Shopping", "Subscriptions", "Cash withdrawal",
+            "Bank fees", INCOME_TAX, "Tax and government", ADMINISTRATIVE_FEES, "Gifts and support", "Other expenses")
 STAMP = r"\d{2}\.\d{2}\.\d{4}"
 IBAN = r"LU\d{2}(?: ?[A-Z0-9]{4}){4}"
 PERIOD = re.compile(rf"Date Libellé Extrait \d+ : ({STAMP}) - ({STAMP}) Date valeur Montant en EUR")
