@@ -151,6 +151,14 @@ input[type=file] { width: min(22rem, 100%); }
 .budget-metrics .stat:nth-child(2) { border-top-color: #a497fd; }
 .budget-metrics .stat:nth-child(4) { border-top-color: #f6b477; }
 .budget-metrics .stat-value { font-variant-numeric: tabular-nums; }
+.budget-caption { margin: 0 0 .65rem; color: var(--text-secondary); font-size: .85rem; }
+.budget-comparison { display: flex; flex-wrap: wrap; gap: .2rem .4rem; color: var(--text-secondary); font-size: .82rem; }
+.budget-delta { color: var(--text); white-space: nowrap; font-variant-numeric: tabular-nums; }
+.budget-delta.better { color: #67dfaf; }
+.budget-delta.worse { color: #ff9d9d; }
+.budget-averages h2, .budget-lifetime h2 { font-size: 1.05rem; margin: 0 0 .35rem; }
+.budget-lifetime { margin-top: var(--space-4); }
+
 .budget-breakdowns {
   display: grid; grid-template-columns: repeat(auto-fit, minmax(min(27.5rem, 100%), 1fr));
   align-items: stretch; gap: var(--space-4); margin-bottom: var(--space-4);

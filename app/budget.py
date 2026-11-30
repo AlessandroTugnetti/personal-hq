@@ -1,6 +1,7 @@
 """Reconcile and organize EUR bank transactions in the owner's local ledger."""
 from __future__ import annotations
 
+from calendar import monthrange
 from collections import Counter, defaultdict
 from contextlib import closing, contextmanager
 from datetime import date, datetime, timedelta
@@ -377,6 +378,85 @@ def month_pace_chart(month, periods, daily):
     return figure
 
 
+def covered_days(periods):
+    coverage = defaultdict(set)
+    for first, last in periods:
+        cursor = date.fromisoformat(first)
+        end = date.fromisoformat(last)
+        while cursor <= end:
+            coverage[cursor.isoformat()[:7]].add(cursor.day)
+            cursor += timedelta(days=1)
+    return coverage
+
+
+def month_length(stamp):
+    year, month = map(int, stamp.split("-"))
+    return monthrange(year, month)[1]
+
+
+def budget_totals(income, expenses, *, month_count=1):
+    return dict(income=income / (100 * month_count), expenses=expenses / (100 * month_count),
+                net=(income - expenses) / (100 * month_count),
+                ratio=100 * expenses / income if income else None)
+
+
+def budget_comparisons(month, monthly, daily, periods):
+    coverage = covered_days(periods)
+    year = int(month[:4])
+    previous_year = f"{year - 1:04d}"
+    previous_month = previous_year + month[4:]
+    full = {stamp for stamp, days in coverage.items() if len(days) == month_length(stamp)}
+    shared_days = coverage[month] & coverage[previous_month]
+    comparison = None
+    if month in full and previous_month in full:
+        comparison = dict(current=budget_totals(*monthly[month]), prior=budget_totals(*monthly[previous_month]),
+                          month=previous_month, days=None)
+    elif shared_days:
+        totals = []
+        for stamp in (month, previous_month):
+            day_totals = [daily.get(f"{stamp}-{day:02d}", (0, 0)) for day in shared_days]
+            totals.append(budget_totals(*(sum(values) for values in zip(*day_totals))))
+        comparison = dict(current=totals[0], prior=totals[1], month=previous_month, days=len(shared_days))
+
+    complete = [stamp for stamp in monthly if f"{year}-01" <= stamp <= month and stamp in full]
+    prior = [previous_year + stamp[4:] for stamp in complete]
+
+    def average(stamps):
+        totals = (sum(monthly[stamp][direction] for stamp in stamps) for direction in (0, 1))
+        return budget_totals(*totals, month_count=len(stamps))
+
+    averages = dict(current=average(complete) if complete else None,
+                    prior=average(prior) if prior and all(stamp in full for stamp in prior) else None,
+                    month_count=len(complete), through=complete[-1] if complete else None,
+                    prior_year=previous_year)
+    return comparison, averages
+
+
+def cumulative_cash_flow(monthly):
+    months = list(statement_months(min(monthly) + "-01", max(monthly) + "-01"))
+    income, expenses = 0, 0
+    lines = [[], [], []]
+    for stamp in months:
+        if stamp not in monthly:
+            for points in lines:
+                points.append(None)
+            continue
+        incoming, outgoing = monthly[stamp]
+        income += incoming
+        expenses += outgoing
+        for points, cents in zip(lines, (income, expenses, income - expenses)):
+            points.append(cents / 100)
+    figure = go.Figure(layout=dict(title="Cumulative cash flow", yaxis_title="EUR", meta={
+        "budget": True,
+        "glossary": "Running totals from the first imported record. Net cash flow is recorded income minus spending and excludes the opening bank balance. Gaps indicate months without imported records."}))
+    for label, points in zip(("Income", "Expenses", "Net cash flow"), lines):
+        if len(months) == 1:
+            figure.add_bar(name=label, x=months, y=points)
+        else:
+            figure.add_scatter(name=label, x=months, y=points, mode="lines")
+    return budget_totals(income, expenses), figure
+
+
 def overview(query):
     account = query.get("account") or ""
     month = query.get("month") or ""
@@ -406,17 +486,19 @@ def overview(query):
         stamp = day[:7]
         if category not in (TRANSFER, PENDING_PENSION) and category not in INVESTMENTS:
             monthly[stamp][direction] += abs(cents)
+            daily[day][direction] += abs(cents)
             if stamp == month:
                 categories[direction][category] += abs(cents)
-                daily[day][direction] += abs(cents)
     figures = []
+    comparison = averages = lifetime = None
     if monthly:
-        figures = [cash_flow_chart(monthly, history), month_pace_chart(month, periods, daily)]
+        comparison, averages = budget_comparisons(month, monthly, daily, periods)
+        totals, cumulative = cumulative_cash_flow(monthly)
+        lifetime = dict(start=min(first for first, _ in periods), end=max(last for _, last in periods), **totals)
+        figures = [cash_flow_chart(monthly, history), month_pace_chart(month, periods, daily), cumulative]
     breakdown = {label: [dict(name=name, amount=cents / 100)
                          for name, cents in sorted(totals.items(), key=lambda item: (-item[1], item[0]))]
                  for label, totals in zip(("income", "expenses"), categories)}
-    income, expenses = monthly.get(month, [0, 0])
     return dict(accounts=accounts, account=account, months=list(reversed(monthly)), month=month, history=history,
-                breakdown=breakdown,
-                income=income / 100, expenses=expenses / 100, net=(income - expenses) / 100,
-                ratio=100 * expenses / income if income else None, figures=figures)
+                breakdown=breakdown, comparison=comparison, averages=averages, lifetime=lifetime, figures=figures,
+                **budget_totals(*monthly.get(month, (0, 0))))

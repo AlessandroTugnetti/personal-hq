@@ -78,6 +78,7 @@ function showTiles(container, tiles) {
     const info = element("div", undefined, "stat-content");
     info.append(element("span", label, "stat-label"), element("strong", value.value, "stat-value"));
     if (value.detail) info.append(element("span", value.detail, "stat-detail"));
+    if (value.comparison) info.append(value.comparison);
     tile.append(info);
     container.append(tile);
   }
@@ -543,6 +544,48 @@ function budgetBreakdown(direction, total, categories) {
   return card;
 }
 
+function budgetDelta(metric, current, prior) {
+  const line = element("span", undefined, "budget-comparison");
+  if (current == null || prior == null) {
+    line.textContent = "No comparable prior-year figure";
+    return line;
+  }
+  const difference = current - prior;
+  const arrow = difference > 0 ? "↑" : difference < 0 ? "↓" : "→";
+  const lowerIsBetter = metric === "expenses" || metric === "ratio";
+  const tone = difference === 0 ? "flat" : (difference < 0) === lowerIsBetter ? "better" : "worse";
+  const magnitude = Math.abs(difference);
+  const delta = metric === "ratio" ? `${amountFormat.format(magnitude)} pp`
+    : prior <= 0 && difference !== 0 ? euros.format(magnitude)
+    : percent.format(prior === 0 ? 0 : magnitude / prior);
+  const baseline = metric === "ratio" ? percent.format(prior / 100) : euros.format(prior);
+  line.append(element("strong", `${arrow} ${delta}`, `budget-delta ${tone}`),
+    element("span", `vs ${baseline}`));
+  return line;
+}
+
+function showBudgetAverages(data, output) {
+  const averages = data.averages;
+  const section = element("section", undefined, "budget-averages");
+  section.append(element("h2", "Monthly averages year to date"));
+  if (!averages?.current) {
+    section.append(element("p", "No fully covered months in this year through the selected month.", "budget-caption"));
+  } else {
+    const count = `${averages.month_count} complete ${averages.month_count === 1 ? "month" : "months"}`;
+    const scope = `${count} through ${monthLabel(averages.through)}`;
+    section.append(element("p", averages.prior ? `${scope} · same months in ${averages.prior_year}` : scope, "budget-caption"));
+    const tiles = element("div", undefined, "tiles budget-metrics");
+    showTiles(tiles, {
+      "Average monthly income": {value: euros.format(averages.current.income),
+        comparison: budgetDelta("income", averages.current.income, averages.prior?.income)},
+      "Average monthly expenses": {value: euros.format(averages.current.expenses),
+        comparison: budgetDelta("expenses", averages.current.expenses, averages.prior?.expenses)},
+    });
+    section.append(tiles);
+  }
+  output.append(section);
+}
+
 function showBudgetSummary(data, output) {
   if (!data.accounts.length) {
     output.append(element("p", "Import a Spuerkeess EUR bank statement or a transactions CSV to start your budget.", "card panel"));
@@ -558,28 +601,54 @@ function showBudgetSummary(data, output) {
   month.querySelector("select").onchange = (event) => openView("budget", {account: data.account, month: event.target.value, history: data.history});
   filters.append(account, month);
   const tiles = element("div", undefined, "tiles budget-metrics");
+  const compare = data.comparison;
+  const comparison = (metric) => budgetDelta(metric, compare?.current[metric], compare?.prior[metric]);
   showTiles(tiles, {
-    "Income": {value: euros.format(data.income)},
-    "Expenses": {value: euros.format(data.expenses)},
-    "Net cash flow": {value: euros.format(data.net)},
+    "Income": {value: euros.format(data.income), comparison: comparison("income")},
+    "Expenses": {value: euros.format(data.expenses), comparison: comparison("expenses")},
+    "Net cash flow": {value: euros.format(data.net), comparison: comparison("net")},
     "Expenses / income": {value: data.ratio == null ? "Unavailable" : percent.format(data.ratio / 100),
-      detail: data.ratio == null ? "No income recorded this month" : "Share of income spent"},
+      comparison: comparison("ratio")},
   });
+  const priorMonth = compare?.month ?? `${String(Number(data.month.slice(0, 4)) - 1).padStart(4, "0")}${data.month.slice(4)}`;
+  const period = `${monthLabel(data.month)} vs ${monthLabel(priorMonth)}`;
+  const caption = compare?.days == null ? period : `${period} · arrows compare ${compare.days} matching covered days`;
   const compositions = element("div", undefined, "budget-breakdowns");
   for (const direction of ["expenses", "income"]) {
     compositions.append(budgetBreakdown(direction, data[direction], data.breakdown[direction]));
   }
-  output.append(filters, tiles, compositions);
+  output.append(filters, element("p", caption, "budget-caption"), tiles, compositions);
+  showBudgetAverages(data, output);
 }
 
-function budgetHistory(data, output) {
+async function showBudgetCharts(data, output, cancelled) {
   const controls = element("div", undefined, "budget-chart-controls");
   const range = field("history", "Cash-flow history", {6: "6 months", 12: "12 months", all: "All months"}, data.history);
   range.querySelector("select").onchange = (event) => openView("budget", {
     account: data.account, month: data.month, history: event.target.value,
   });
   controls.append(range);
-  output.append(controls);
+  const [monthly, daily, cumulative] = data.figures;
+  const grid = element("div", undefined, "charts-grid budget-charts");
+  output.append(controls, grid);
+
+  const {start, end, income, expenses, net} = data.lifetime;
+  const section = element("section", undefined, "budget-lifetime");
+  section.append(element("h2", "All-time cash flow"),
+    element("p", `Imported records from ${start} to ${end}`, "budget-caption"));
+  const tiles = element("div", undefined, "tiles budget-metrics");
+  showTiles(tiles, {
+    "Total income": {value: euros.format(income)},
+    "Total expenses": {value: euros.format(expenses)},
+    "Total net cash flow": {value: euros.format(net)},
+  });
+  const chart = element("div");
+  section.append(tiles, chart);
+  output.append(section);
+  await Promise.all([
+    renderDashboardCharts(grid, [monthly, daily], cancelled),
+    renderDashboardCharts(chart, [cumulative], cancelled),
+  ]);
 }
 
 function showPensionSummary(data, output) {
@@ -743,9 +812,10 @@ async function display() {
     if (data.parts) showParts(data.parts, output);
     if (data.tasks) showTasks(data.tasks, output);
     const figures = (data.figures ?? []).filter((figure) => figure.series.length);
-    if (figures.length) {
-      if (budgeting) budgetHistory(data, history);
-      const grid = element("div", undefined, budgeting ? "charts-grid budget-charts" : investing ? "charts-grid investment-charts" : "charts-grid");
+    if (budgeting && data.lifetime) {
+      await showBudgetCharts(data, output, cancelled);
+    } else if (figures.length) {
+      const grid = element("div", undefined, investing ? "charts-grid investment-charts" : "charts-grid");
       history.append(grid);
       await renderDashboardCharts(grid, figures, cancelled);
     }
