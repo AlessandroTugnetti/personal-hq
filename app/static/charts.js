@@ -71,11 +71,11 @@ async function renderDashboardCharts(container, figures, cancelled) {
     container.append(card);
     const chart = library.init(plot, null, {renderer: "canvas"});
     charts.set(plot, chart);
-    const measures = figure.series.filter((series) => series.unit);
+    const measures = figure.seriesPicker ? figure.series : figure.series.filter((series) => series.unit);
     if (measures.length) {
       const select = document.createElement("select");
       select.className = "chart-measure";
-      select.setAttribute("aria-label", "Fueling measure");
+      select.setAttribute("aria-label", figure.seriesPicker || "Fueling measure");
       for (const [index, measure] of measures.entries()) {
         select.add(new Option(measure.name, index));
       }
@@ -84,7 +84,7 @@ async function renderDashboardCharts(container, figures, cancelled) {
       const showMeasure = () => {
         const series = measures[Number(select.value)];
         plot.setAttribute("aria-label", `${figure.title}, ${series.name}`);
-        chart.setOption(chartOptions({ ...figure, series: [series], axes: [series.unit] }), {notMerge: true});
+        chart.setOption(chartOptions({...figure, series: [series], axes: series.unit ? [series.unit] : figure.axes}), {notMerge: true});
       };
       select.addEventListener("change", showMeasure);
       showMeasure();
@@ -99,7 +99,9 @@ function chartOptions(figure) {
   const unit = figure.series[0]?.unit;
   const timeline = figure.timeline;
   const dayLabel = (value) => new Date(value).toISOString().slice(0, 10);
-  const showDate = figure.day_ticks ? (value) => value.slice(8) : monthLabel;
+  const shortMonth = new Intl.DateTimeFormat("en-GB", {month: "short", timeZone: "UTC"});
+  const showDate = figure.day_ticks ? (value) => value.slice(8)
+    : figure.month_ticks ? (value) => shortMonth.format(new Date(value + "-01")) : monthLabel;
   const pointerLabel = ({value}) => timeline ? dayLabel(value) : unit || figure.day_ticks ? value : monthLabel(value);
   const format = unit === "€/L" ? priceFormat : amountFormat;
   return {
@@ -147,13 +149,15 @@ function chartOptions(figure) {
     name: series.name, type: series.type,
     data: timeline ? series.points.flatMap((value, i) => value == null ? [] : [[Date.parse(figure.categories[i]), value]]) : series.points,
     yAxisIndex: series.axis ?? 0, stack: series.stack ?? undefined,
-    barMaxWidth: figure.budget ? 22 : 28, itemStyle: series.type === "bar" ? {borderRadius: [3, 3, 0, 0]} : undefined,
+    barMaxWidth: figure.budget ? 22 : 28,
+    itemStyle: {color: series.color, borderRadius: series.type === "bar" ? [3, 3, 0, 0] : undefined},
     tooltip: figure.budget ? {valueFormatter: (value) => value == null || value === "-" ? "No data" :
       series.axis === 1 ? ratioTooltip.format(value / 100) : euroTooltip.format(value)} : undefined,
     step: series.step,
     showSymbol: false,
     lineStyle: {
-      width: series.reference ? 1 : index === 0 ? 3 : 2,
+      width: series.lineWidth ?? (series.reference ? 1 : index === 0 ? 3 : 2),
+      color: series.color,
       type: series.reference || series.dashed ? "dashed" : "solid",
       opacity: series.opacity ?? 1,
     },

@@ -145,16 +145,20 @@ def summarize(frame, kind):
         change = 100 * (float(matched_current.sum()) - baseline) / baseline if baseline else None
         matched_subset = paired and (len(matched_current) < len(current) or len(matched_prior) < len(prior))
         current_points = _points(matched_current if paired else current, period)
-        prior_points = _points(matched_prior, period)
+        series_type = "bar" if sum(point is not None for point in current_points) == 1 else "line"
         chart = {
             "title": f"{period.title()} consumption",
             "glossary": "The card total includes all readings. The consumption comparison uses calendar intervals measured in both years. Without a match, the chart shows the current series.",
             "axes": [unit], "categories": labels, "comparison": True,
             "series": [
-                {"name": f"{latest.year} consumption", "type": "line", "points": current_points},
-                {"name": f"{previous.year} consumption", "type": "line", "points": prior_points, "dashed": True},
+                {"name": f"{latest.year} consumption", "type": series_type, "points": current_points},
             ],
         }
+        if paired:
+            chart["series"].append({
+                "name": f"{previous.year} consumption", "type": series_type,
+                "points": _points(matched_prior, period), "dashed": True,
+            })
         if kind == "electricity":
             chart["glossary"] += (
                 " Consumption uses the left kWh scale. The right kW scale shows the 3 kW power "

@@ -39,6 +39,28 @@ Run the install command again to restart after configuration changes. Use `open`
 
 Use a private browser profile in your operating system account. If you need to revoke all browser authorizations, stop the service, remove the private `.dashboard-owner` file inside the data directory, and reinstall the service to generate a new key. Treat this file like a credential when backing up.
 
+## Income
+
+Income tracks recorded monthly payroll and the effect of each earning, deduction,
+credit, recalculation and after-net adjustment. Month-over-month changes require
+consecutive statements. Year-over-year net-pay changes compare matching months.
+The annual certificate checks show the difference between each available
+certificate total and the sum of 12 monthly statements.
+
+Import PDFs locally from the applicable payroll layout:
+
+```bash
+.venv/bin/python -B pipelines/process_payslips.py /path/to/payslips
+```
+
+The importer writes `data/income/ledger.json` in the configured local data directory.
+It verifies gross, net and paid balances to the cent before replacing the ledger,
+skips identical PDFs, and flags conflicting monthly statements for review. Keep
+the original PDFs for future imports. Import the complete source collection to
+rebuild the history. The ledger contains payroll values and local filenames and
+belongs outside Git. Income is served through the dashboard’s existing local
+owner authorization.
+
 ## Add records
 
 | Module | Setup |
@@ -73,6 +95,8 @@ This importer replaces the vehicle ledger. Back it up first if it exists. Stop t
 
 In **Investments → Copernico SIM**, import a text-based Copernico *Estratto conto* that lists current positions. The dashboard uses the most recent statement date for holdings and value. With two or more statement dates it also charts the recorded total over time. *Modulo Unico Fondi* forms appear under **Order requests**. Recommendations and MiFID profiles do not create ledger entries. Reimporting identical statements or request forms is safe.
 
+Expand **Statement history** for reported portfolio values and Copernico contributions and withdrawals from the bank ledger. Values use statement dates and bank movements use booking dates. Each fund has its own NAV. Estimating a portfolio value between statements requires executed movements with dates, share classes and units, plus NAVs and exchange rates for those dates.
+
 In **Import NAV history**, upload a UTF-8 CSV with columns `isin,date,nav,currency` and optionally `source` for the price provider's URL. Use dates in `YYYY-MM-DD`, decimal points, and the exact share class and its three-letter quote currency. Each line on the chart starts at 0% on the first available quote on or after the subscription date. This measures the fund's NAV change in its quote currency, excluding investor cash flows, personal fees, and currency conversion. The holdings table shows the quote date range.
 
 ### Spuerkeess S-Pension
@@ -85,15 +109,29 @@ Both providers' imports and price history stay in `investments/portfolio.sqlite3
 
 ### Budget
 
-Import a text-based Spuerkeess EUR account statement PDF in **Budget**. Bundles and continuation pages are supported. Each statement must reconcile to its opening and closing balances before any transactions are saved. Identical reimports are skipped.
+Budget opens on the latest calendar year available for the selected view. Choose a year or month in **Period**. **All accounts** ends at the earliest of the latest statement dates across accounts. For example, an account through October and an account through November give a combined view through October. This cutoff applies to the period selector, totals, comparisons, averages, and charts. Each individual account goes through its own latest imported date. The annual arrows and category chart compare dates covered in both years for each account. When coverage changes the amounts, the arrows show the amounts actually compared.
+
+Import text-based EUR current-account statements from Spuerkeess, BGL BNP Paribas, or N26 in **Budget**. Spuerkeess and BGL accept statement bundles and continuation pages. The BGL importer skips separate debit and credit notices. For N26, use the English **Account Activity** PDF with its balance summary. Each statement must reconcile to its opening and closing balances before any transactions are saved. Identical reimports are skipped.
+
+Bank-confirmed subscriptions and redemptions without a dedicated provider tab can appear under **Other funds** in Investments Overview. These cash movements are shown separately from the latest reported portfolio value.
 
 For other accounts, import a UTF-8 CSV with `account,date,description,amount`. Use a stable account label, ISO dates such as `2026-10-31`, and signed EUR amounts with a decimal point. Positive amounts are credits and negative amounts are debits. An optional `currency` column must contain `EUR`. Use one export format per account for overlapping periods so differences in bank descriptions do not create duplicates.
 
-Choose an account and month to see income and expenses by category. Select a category to highlight its share. The monthly cash-flow chart offers six months, twelve months, or all imported history. The daily chart shows cumulative income and spending for the selected month. Expenses divided by income measures the share of income spent, with a blank value when income is zero. Transfers between your own accounts and investment flows are excluded from the calculation. Uncategorized transactions are provisionally included. Transactions and their categories are stored in `budget/ledger.sqlite3` under the private data directory.
+Choose **All accounts · Personal budget** for your income, expenses, net cash flow, and the expenses-to-income ratio. Account transfers are excluded. All accounts default to a 100% personal share. For joint accounts, set the percentages in the optional `budget/shares.json` in your private data directory. Use an `accounts` map keyed by ledger account ID and an optional `transactions` map keyed by ledger transaction ID. Values are whole percentages from 0 to 100. A transaction entry overrides its account's default share. Account IDs and transaction IDs are in the `id` columns of the private ledger's `accounts` and `transactions` tables. For example:
 
-The monthly tiles compare the selected month with the same month one year earlier. If either month has partial coverage, the arrows use only calendar days covered in both. Year-to-date averages use fully covered months from January through the selected month and compare those same months one year earlier when all are available. All-time cash flow runs from the first imported date to the last, regardless of the selected month or chart range. It measures recorded income less spending and excludes the opening account balance.
+```json
+{"accounts": {"example-joint-account-id": 50}, "transactions": {"example-personal-purchase-id": 100}}
+```
 
-Confirmed counterparty rules in the private ledger apply to past and future transfers for that account and payment direction. Matching uses the full normalized sender or recipient name without the payment memo or bank reference. Individual category overrides take precedence. A pending reconciliation flag keeps movements available for review when the other account's statements arrive. Bank credits marked as possible S-Pension movements are held out of Budget income and investment cash flows while their source is checked.
+Choose one account to see its recorded activity. Income includes incoming account transfers. Outgoing transfers reduce net cash flow and are excluded from expenses. A period with zero income has no ratio.
+
+**Monthly cash flow** plots income and expenses for the selected year and the previous year on one euro axis. Bold solid lines show the selected year and dashed lines show the previous year through the same month. A partial statement month may show a partial total. Missing statements leave gaps in the monthly and daily charts. Budget totals exclude current investment capital flows, rental deposits, personal loan cash flows and matched purchases made on behalf of others. Legacy investment movements can be tracked in Budget independently of the current portfolio. Uncategorized transactions are provisionally included. Transactions and their categories are stored in the private ledger at `budget/ledger.sqlite3`.
+
+In the annual Budget view, select **Year total** or **Monthly average** for the income and expense categories. Averages divide by the number of complete statement months, including months with zero activity in a category. With multiple accounts, a month must be complete for every account active by that month. The arrows use the same months and accounts in both years. Hover over a wheel segment or category row to highlight its amount. Click either to open the transactions behind the figure, including both bank and Budget amounts when a personal share applies.
+
+The monthly tiles and **Expenses by category** compare the selected month with the same month one year earlier. If either month has partial coverage, the arrows use only calendar days covered in both years for every selected account. The labels show the amounts actually compared when they differ from the displayed monthly totals. Each category keeps its color across account views and charts. The arrow shows the direction of change. Green indicates higher income or net, lower expenses, or a lower share of income spent. Red indicates the reverse and gray indicates no change. Categories with no prior expense are marked **New** when a percentage change cannot be calculated. Year-to-date averages use months from January through the selected month with full coverage across those accounts. The prior-year average uses the same months when their coverage is complete. All-time totals run from the first imported date through the cutoff for the selected account view, independently of the selected period. They exclude the opening account balance.
+
+Confirmed counterparty rules in the private ledger apply to past and future entries for that account and payment direction. Transfer rules match the full normalized sender or recipient name. Merchant rules match the full statement description. Both ignore the payment memo and bank reference. Individual category overrides take precedence. A pending reconciliation flag keeps movements available for review when the other account's statements arrive. Bank credits marked as possible S-Pension movements are held out of Budget income and investment cash flows while their source is checked.
 
 To migrate a compatible installation, back up its private `data/`, preserve the relative paths in [the data-path map](config/paths.py), and copy the records privately. You can alternatively set `UTILITIES_DATA_DIR` in the new configuration to the absolute path of your existing private data directory. Configure credentials privately and compare the record counts and totals before switching over.
 

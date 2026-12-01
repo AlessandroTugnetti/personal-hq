@@ -126,7 +126,10 @@ def test_budget_reconciles_import_and_updates_totals_without_double_counting_pen
     assert request(app, "/api/write/budget-csv", body=csv, **write)[0] == 200
     assert json.loads(request(app, "/api/view/budget")[1])["income"] == 200
     status, body = request(app, "/api/view/budget", query=f"account={account}")
-    assert status == 200 and json.loads(body)["ratio"] is None
+    assert status == 200
+    funded = json.loads(body)
+    assert (funded["income"], funded["expenses"], funded["net"]) == (700, 40, 660)
+    assert funded["ratio"] == 100 * 40 / 700
 
     with investments.ledger(write=True) as db:
         db.execute("INSERT INTO statements VALUES (?, ?)", ("2025-01-15", '[{"value":"500"}]'))
@@ -208,7 +211,7 @@ def test_investment_imports_distinguish_orders_and_start_nav_at_subscription(mon
         ),
     }
     monkeypatch.setattr(investments.pdfplumber, "open", lambda stream: nullcontext(
-        SimpleNamespace(pages=[SimpleNamespace(extract_text=lambda: profiles[stream.getvalue()])])
+        SimpleNamespace(pages=[SimpleNamespace(extract_text=lambda: profiles[stream.getvalue()], close=lambda: None)])
     ))
     statement, order = profiles
     post = {"method": "POST", "headers": {"x-utilities-action": "dashboard"}}
@@ -222,10 +225,19 @@ def test_investment_imports_distinguish_orders_and_start_nav_at_subscription(mon
     assert request(app, "/api/write/investment-nav", body=nav, **post)[0] == 200
     assert request(app, "/api/write/investment-nav", body=nav.replace(b"USD", b"EUR"), **post)[0] == 400
     assert request(app, "/api/view/investments", headers={"authorization": ""})[0] == 401
+    movements = (b"account,date,description,amount\n"
+                 b"Example,2025-01-08,Copernico SIM,-100\n"
+                 b"Example,2025-01-08,Copernico SIM,-30\n"
+                 b"Example,2025-01-08,Copernico SIM,20\n")
+    assert request(app, "/api/write/budget-csv", body=movements, **post)[0] == 200
     status, body = request(app, "/api/view/investments")
     view = json.loads(body)
     assert status == 200 and view["total"] == "110.00" and view["priced_funds"] == 1
     assert len(view["requests"]) == 1 and view["requests"][0]["units"] == "2.000"
+    assert view["statement_history"] == [
+        {"day": "2025-01-31", "value": "110.00", "contribution": None, "withdrawal": None},
+        {"day": "2025-01-08", "value": None, "contribution": "130", "withdrawal": "20"},
+    ]
     assert view["positions"][0]["nav"]["currency"] == "USD"
     assert "FAKE-ORDER" not in body.decode() and "FAKE-POSITION" not in body.decode()
     chart, = view["figures"]
@@ -251,7 +263,8 @@ def test_pension_import_preserves_statement_dates_and_separates_nav_from_value(m
         b"%PDF-malformed": [first, "Extrait S-Pension\nMissing figures"],
     }
     monkeypatch.setattr(investments.pdfplumber, "open", lambda stream: nullcontext(SimpleNamespace(
-        pages=[SimpleNamespace(extract_text=lambda page=page: page) for page in sources[stream.getvalue()]]
+        pages=[SimpleNamespace(extract_text=lambda page=page: page, close=lambda: None)
+               for page in sources[stream.getvalue()]]
     )))
     app = dashboard.create_app(key=EXAMPLE)
     view = "/api/view/investments"
@@ -487,6 +500,27 @@ def test_vehicle_uses_recent_fueling_to_plan_and_persists_task_completion():
     _, body = request(app, "/api/view/vehicle", query="view=tasks")
     assert {task["record_id"] for task in json.loads(body)["tasks"]} == {"mileage", "mixed"}
     assert load_car_data().plan.set_index("record_id").loc["calendar", "completed"]
+
+
+def test_vehicle_running_cost_uses_only_costs_during_ownership():
+    import pandas as pd
+    from utils.car_data import save_c3_master
+
+    save_c3_master(pd.DataFrame([
+        {"record_type": "maintenance", "record_id": "purchase", "event_date": "2024-01-15",
+         "SubType": "Purchase", "OdometerKM": 900, "TotalCost": 9000},
+        {"record_type": "fueling", "record_id": "before-purchase", "event_date": "2024-01-14",
+         "OdometerKM": 895, "TotalCost": 35},
+        {"record_type": "fueling", "record_id": "after-purchase", "event_date": "2024-02-05",
+         "OdometerKM": 1200, "TotalCost": 60},
+        {"record_type": "maintenance", "record_id": "repair", "event_date": "2024-02-05",
+         "SubType": "Wipers", "OdometerKM": 1200, "TotalCost": 30},
+    ]))
+    status, body = request(dashboard.create_app(key=EXAMPLE), "/api/view/vehicle")
+    assert status == 200
+    vehicle = json.loads(body)
+    assert vehicle["metrics"]["Running cost per km"]["value"] == "€0.3000"
+    assert [series["name"] for series in vehicle["figures"][1]["series"]] == ["Amount paid"]
 
 
 def test_vehicle_overview_includes_ct_checklist_date_and_part_cards():

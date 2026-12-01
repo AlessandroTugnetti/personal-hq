@@ -96,6 +96,9 @@ def test_leap_day_consumption_has_no_daily_baseline():
     })
     day, month, year = summarize(frame, "electricity")["periods"]
     assert day["previous"] is None
+    current, threshold = day["chart"]["series"]
+    assert current["name"] == "2024 consumption" and current["type"] == "bar"
+    assert threshold["reference"] and set(threshold["points"]) == {3}
     assert month["previous"] == year["previous"] == 9
     assert month["total"] == year["total"] == 12
     assert month["change"] == year["change"] == 0
@@ -137,12 +140,13 @@ def test_annual_change_and_chart_ignore_unpaired_readings_but_total_keeps_them()
     for period in (day, month, year):
         assert "exceedance" not in period
         assert period["chart"]["axes"] == ["kWh", "kW"]
-        current, prior, threshold = period["chart"]["series"]
-        assert current["name"] == "2026 consumption" and prior["name"] == "2025 consumption"
+        current, *priors, threshold = period["chart"]["series"]
+        assert current["name"] == "2026 consumption"
+        assert [prior["name"] for prior in priors] == ([] if period is day else ["2025 consumption"])
         assert threshold["axis"] == 1 and threshold["name"] == "3 kW threshold"
         assert threshold["reference"] and set(threshold["points"]) == {3}
-    assert all(len(period["chart"]["series"]) == 3
-               for period in summarize(frame.drop(columns="active_power_kw"), "electricity")["periods"])
+    assert [len(period["chart"]["series"])
+            for period in summarize(frame.drop(columns="active_power_kw"), "electricity")["periods"]] == [2, 3, 3]
     assert all(len(period["chart"]["axes"]) == 1 for period in summarize(frame, "gas")["periods"])
 
 

@@ -6,6 +6,7 @@ let activeParams;
 let viewRequest;
 let sequence = 0;
 let selectedPeriod;
+let budgetCategoryBasis = "total";
 let controlKey;
 let ownerKey;
 const ownerStorage = "utilities.owner";
@@ -18,6 +19,18 @@ function element(tag, label, className) {
   if (label !== undefined) node.textContent = label;
   if (className) node.className = className;
   return node;
+}
+
+function comparisonArrow(difference, magnitude, lowerIsBetter = false) {
+  const direction = Math.sign(difference);
+  const arrow = direction === 0 ? "→" : direction > 0 ? "↑" : "↓";
+  const favorable = lowerIsBetter ? direction < 0 : direction > 0;
+  const tone = direction === 0 ? "neutral" : favorable ? "favorable" : "unfavorable";
+  const change = element("strong", `${arrow} ${magnitude}`, `comparison-delta ${tone}`);
+  const meaning = direction === 0 ? "No change" : `${direction > 0 ? "Increase" : "Decrease"} of ${magnitude} (${tone})`;
+  change.setAttribute("aria-label", meaning);
+  change.title = meaning;
+  return change;
 }
 
 function field(name, label, choices, value = "", required = false) {
@@ -159,13 +172,9 @@ async function showConsumption(data, output, cancelled) {
     if (period.change == null) {
       comparison.textContent = period.previous === 0 ? "Prior year total was zero" : "No comparable reading last year";
     } else {
-      const direction = period.change > 0 ? "up" : period.change < 0 ? "down" : "flat";
-      const arrow = {up: "↑", down: "↓", flat: "→"}[direction];
       const change = Math.abs(period.change);
       const magnitude = change > 0 && change < 0.01 ? "<0.01%" : `${amountFormat.format(change)}%`;
-      const delta = element("span", `${arrow} ${magnitude}`, `delta ${direction}`);
-      delta.setAttribute("aria-label", `${direction === "flat" ? "No change" : direction + " " + magnitude}`);
-      comparison.append(delta, document.createTextNode(" vs last year"));
+      comparison.append(comparisonArrow(period.change, magnitude, true), document.createTextNode(" vs last year"));
     }
     if (period.matched_subset && period.change != null) {
       comparison.append(element("span", " · matched readings"));
@@ -406,8 +415,7 @@ function investmentActions(pension) {
   ];
 }
 
-function investmentTable(title, headings, entries, output, {collapsed = false} = {}) {
-  const panel = element("section", undefined, "card panel investment-panel");
+function scrollableTable(title, headings, entries) {
   const scroll = element("div", undefined, "investment-scroll");
   scroll.tabIndex = 0;
   scroll.setAttribute("role", "region");
@@ -425,9 +433,17 @@ function investmentTable(title, headings, entries, output, {collapsed = false} =
     for (const value of entry) row.insertCell().append(value);
   }
   scroll.append(table);
+  return scroll;
+}
+
+function investmentTable(title, headings, entries, output, {collapsed = false, note} = {}) {
+  const panel = element("section", undefined, "card panel investment-panel");
+  const scroll = scrollableTable(title, headings, entries);
   if (collapsed) {
     const details = element("details");
-    details.append(element("summary", title), scroll);
+    details.append(element("summary", title));
+    if (note) details.append(element("p", note, "reading-cutoff"));
+    details.append(scroll);
     panel.append(details);
   } else {
     panel.append(element("h2", title), scroll);
@@ -437,15 +453,23 @@ function investmentTable(title, headings, entries, output, {collapsed = false} =
 
 const euros = new Intl.NumberFormat(undefined, {style: "currency", currency: "EUR"});
 const percent = new Intl.NumberFormat(undefined, {style: "percent", maximumFractionDigits: 1});
+const percentagePoints = new Intl.NumberFormat(undefined, {maximumFractionDigits: 1});
 const monthName = new Intl.DateTimeFormat("en-GB", {year: "numeric", month: "short", timeZone: "UTC"});
 const navPercent = new Intl.NumberFormat(undefined, {style: "percent", signDisplay: "exceptZero", maximumFractionDigits: 2});
 const unitCount = new Intl.NumberFormat(undefined, {maximumFractionDigits: 6});
 
 function showPortfolioSummary(data, output) {
   const tiles = element("div", undefined, "tiles");
+  const reported = data.sources.filter((source) => source.day);
+  const dateCount = new Set(reported.map((source) => source.day)).size;
+  const valuation = dateCount > 1 ? "Sum of statements dated on different days"
+    : reported.length ? `Statement dated ${reported[0].day}` : "Import a provider statement";
+  const valuationSources = data.sources.filter((source) => !source.cash_flow_only).length;
+  const coverage = reported.length > 0 && reported.length < valuationSources
+    ? ` · ${reported.length} of ${valuationSources} sources` : "";
   showTiles(tiles, {
     "Total reported value": {value: data.total == null ? "Unavailable" : euros.format(data.total),
-      detail: "Latest statement for each source"},
+      detail: valuation + coverage},
     "Invested": {value: euros.format(data.invested), detail: "Recorded contributions"},
     "Withdrawn": {value: euros.format(data.withdrawn), detail: "Recorded withdrawals"},
   });
@@ -454,9 +478,10 @@ function showPortfolioSummary(data, output) {
 
 function showPortfolioRecords(data, output) {
   const sources = data.sources.map((source) => {
-    const link = element("a", source.name);
-    link.href = `#investments?provider=${source.provider}`;
-    return [link, source.day ?? "No statement", source.value == null ? "Unavailable" : euros.format(source.value),
+    const label = element(source.cash_flow_only ? "span" : "a", source.name);
+    if (!source.cash_flow_only) label.href = `#investments?provider=${source.provider}`;
+    return [label, source.day ?? (source.cash_flow_only ? "Bank records only" : "No statement"),
+      source.value == null ? "Unavailable" : euros.format(source.value),
       source.weight == null ? "Unavailable" : percent.format(source.weight / 100),
       source.movement_count ? euros.format(source.invested) : "No movements recorded",
       source.movement_count ? euros.format(source.withdrawn) : "No movements recorded"];
@@ -472,7 +497,7 @@ function showPortfolioRecords(data, output) {
 }
 
 function budgetActions() {
-  const pdf = field("file", "Spuerkeess bank statement PDF", "file", "", true);
+  const pdf = field("file", "Spuerkeess, BGL BNP Paribas or N26 statement PDF", "file", "", true);
   const csv = field("file", "CSV with account, date, description and amount", "file", "", true);
   csv.querySelector("input").accept = ".csv,text/csv";
   return [
@@ -481,17 +506,105 @@ function budgetActions() {
   ];
 }
 
-const budgetPalettes = {
-  expenses: ["#a497fd", "#f6b477", "#69b3f9", "#ef8b9f", "#e3d27a", "#92d6b3", "#98a7bd"],
-  income: ["#48d8b4", "#71b5ff", "#c0a5f3", "#ecd27c", "#e69da6", "#9dd2d9", "#98a7bd"],
-};
+const budgetCategoryColors = new Map(Object.entries({
+  "Administrative fees": "#b2a689",
+  "Bank fees": "#df8d67",
+  "Cash withdrawal": "#acb4c3",
+  "Dining and canteen": "#f4a458",
+  "Education": "#6398e6",
+  "Fines": "#da715d",
+  "Gifts and support": "#dca3e6",
+  "Groceries": "#9ed973",
+  "Health": "#f299a1",
+  "Health · Dental": "#d581a7",
+  "Health · Psychology": "#c87dd7",
+  "Home and garden": "#aaa95f",
+  "Housing": "#a497fd",
+  "Housing assistance": "#bcb2e5",
+  "Income tax payment": "#d3988d",
+  "Incoming transfers": "#69bfd4",
+  "Insurance": "#8f91d4",
+  "Interest": "#ade1d0",
+  "Legacy investment cash flows": "#95c995",
+  "Leisure": "#e8ce64",
+  "Other expenses": "#8d9cb3",
+  "Other income": "#7eabaa",
+  "Pension service fees": "#859dc8",
+  "Pets": "#d19e73",
+  "Reimbursements": "#51c4a4",
+  "Salary": "#77d5b9",
+  "Shopping": "#eb80b8",
+  "Subscriptions": "#8fc2ef",
+  "Tax and government": "#b69e89",
+  "Tax refund": "#d8d27e",
+  "Telecom": "#7fa7cd",
+  "Transport": "#69b3f9",
+  "Travel": "#ad86da",
+  "Tutoring and babysitting": "#a9d8a6",
+  "Uncategorized": "#9a9da6",
+  "Unemployment benefits": "#42c890",
+  "Utilities": "#54c9d8",
+}));
 
-function budgetBreakdown(direction, total, categories) {
-  const title = direction === "expenses" ? "Expenses" : "Income";
+function budgetCategoryColor(name) {
+  const knownColor = budgetCategoryColors.get(name);
+  if (knownColor) return knownColor;
+  let hue = 0;
+  for (const character of name) hue = (31 * hue + character.codePointAt(0)) % 360;
+  return `hsl(${hue}, 62%, 67%)`;
+}
+
+async function showBudgetCategoryTransactions(panel, opener, scope, direction, name) {
+  const dialog = element("dialog", undefined, "card part-dialog budget-details");
+  const heading = element("h3", name);
+  heading.id = "budget-details-title";
+  dialog.setAttribute("aria-labelledby", heading.id);
+  const content = element("div");
+  const summary = element("p", "Loading transactions…", "budget-caption");
+  summary.setAttribute("role", "status");
+  const controls = element("form");
+  controls.method = "dialog";
+  const close = element("button", "Close", "secondary");
+  close.autofocus = true;
+  controls.append(close);
+  dialog.append(heading, summary, content, controls);
+  panel.append(dialog);
+  const request = new AbortController();
+  dialog.addEventListener("close", () => {
+    request.abort();
+    dialog.remove();
+    opener.focus({preventScroll: true});
+  });
+  dialog.showModal();
+  try {
+    const params = new URLSearchParams({...scope, category: name, direction});
+    const data = await api(`/api/view/budget?${params}`, {signal: request.signal});
+    const {total, amount, month_count: months, movements} = data;
+    summary.textContent = months
+      ? `${euros.format(amount)} monthly average · ${euros.format(total)} across ${months} complete ${months === 1 ? "month" : "months"}`
+      : `${euros.format(total)} total`;
+    if (!movements.length) {
+      content.append(element("p", "No transactions in this category for the selected period.", "budget-caption"));
+      return;
+    }
+    const hasShares = movements.some((row) => row.amount !== row.original_amount);
+    const headings = ["Date", "Account", direction === "income" ? "From / description" : "To / description", "Memo"];
+    headings.push(...(hasShares ? ["Bank amount", "Budget amount"] : ["Amount"]));
+    const rows = movements.map((row) => [
+      row.day, row.account, row.counterparty || "—", row.memo || "—",
+      ...(hasShares ? [euros.format(row.original_amount)] : []), euros.format(row.amount),
+    ]);
+    content.append(scrollableTable(name, headings, rows));
+  } catch (error) {
+    if (!request.signal.aborted) summary.textContent = error.message;
+  }
+}
+
+function budgetBreakdown(direction, total, categories, title, scope, compare = false) {
   const card = element("section", undefined, "card budget-category-card");
   card.append(element("h2", `${title} by category`));
   if (!categories.length) {
-    card.append(element("p", `No ${title.toLowerCase()} recorded for this month.`, "muted budget-empty"));
+    card.append(element("p", `No ${title.toLowerCase()} recorded in this period.`, "muted budget-empty"));
     return card;
   }
   const body = element("div", undefined, "budget-category-body");
@@ -503,36 +616,61 @@ function budgetBreakdown(direction, total, categories) {
   center.append(sum, caption);
   ring.append(center);
   const list = element("ul", undefined, "budget-category-list");
-  const palette = budgetPalettes[direction];
   const buttons = [];
-  let selected = -1;
+  const sectors = [];
+  let end = 0;
+  for (const [index, {amount}] of categories.entries()) {
+    if (amount <= 0) continue;
+    const start = end;
+    end = Math.min(100, end + 100 * amount / total);
+    sectors.push({index, start, end});
+  }
+  if (sectors.length) sectors.at(-1).end = 100;
+  let highlighted;
   const showCategory = (active) => {
-    let start = 0;
-    const segments = categories.map(({amount}, index) => {
-      const finish = index === categories.length - 1 ? 100 : start + 100 * amount / total;
-      const color = active < 0 || active === index ? palette[index % palette.length] : "#344258";
-      const segment = `${color} ${start}% ${finish}%`;
-      start = finish;
-      return segment;
+    if (highlighted === active) return;
+    buttons[highlighted]?.removeAttribute("data-highlighted");
+    buttons[active]?.setAttribute("data-highlighted", "");
+    highlighted = active;
+    const segments = sectors.map(({index, start, end}) => {
+      const color = active < 0 || active === index ? budgetCategoryColor(categories[index].name) : "#344258";
+      return `${color} ${start}% ${end}%`;
     });
-    ring.style.backgroundImage = categories.length === 1 ? "none" : `conic-gradient(${segments.join(", ")})`;
-    ring.style.backgroundColor = palette[0];
+    ring.style.backgroundImage = segments.length ? `conic-gradient(${segments.join(", ")})` : "none";
+    ring.style.backgroundColor = "#344258";
     sum.textContent = euros.format(categories[active]?.amount ?? total);
-    caption.textContent = categories[active]?.name ?? `Total ${title.toLowerCase()}`;
+    caption.textContent = categories[active]?.name ??
+      `${scope.basis === "average" ? "Monthly avg." : "Total"} ${title.toLowerCase()}`;
   };
-  for (const [index, {name, amount}] of categories.entries()) {
+  const sectorAt = (event) => {
+    const box = ring.getBoundingClientRect();
+    const radius = box.width / 2;
+    const x = event.clientX - box.left - radius;
+    const y = event.clientY - box.top - radius;
+    const distance = Math.hypot(x, y);
+    if (distance < .8 * radius || distance > radius) return -1;
+    const angle = (Math.atan2(x, -y) / (2 * Math.PI) + 1) % 1;
+    return sectors.find(({end}) => 100 * angle < end)?.index ?? -1;
+  };
+  ring.onpointermove = (event) => {
+    const active = sectorAt(event);
+    ring.style.cursor = active < 0 ? "" : "pointer";
+    showCategory(active);
+  };
+  ring.onpointerleave = () => showCategory(-1);
+  ring.onclick = (event) => buttons[sectorAt(event)]?.click();
+  for (const [index, {name, amount, current, prior}] of categories.entries()) {
     const dot = element("span", undefined, "budget-swatch");
-    dot.style.backgroundColor = palette[index % palette.length];
+    dot.style.backgroundColor = budgetCategoryColor(name);
     const row = element("button", undefined, "budget-category-row");
     row.type = "button";
-    row.setAttribute("aria-pressed", "false");
+    row.setAttribute("aria-haspopup", "dialog");
     row.append(dot, element("span", name, "budget-category-name"),
-      element("strong", euros.format(amount)), element("span", percent.format(amount / total), "budget-category-share"));
-    row.onclick = () => {
-      selected = selected === index ? -1 : index;
-      buttons.forEach((item, i) => item.setAttribute("aria-pressed", String(i === selected)));
-      showCategory(selected);
-    };
+      element("strong", euros.format(amount)), element("span", total ? percent.format(amount / total) : "—", "budget-category-share"));
+    if (compare) row.append(budgetDelta(direction, current, prior, current !== amount, true));
+    row.onpointerenter = row.onfocus = () => showCategory(index);
+    row.onpointerleave = row.onblur = () => showCategory(-1);
+    row.onclick = () => showBudgetCategoryTransactions(card, row, scope, direction, name);
     const item = element("li");
     item.append(row);
     list.append(item);
@@ -544,24 +682,45 @@ function budgetBreakdown(direction, total, categories) {
   return card;
 }
 
-function budgetDelta(metric, current, prior) {
+function budgetDelta(metric, current, prior, showComparedTotal = false, category = false) {
   const line = element("span", undefined, "budget-comparison");
   if (current == null || prior == null) {
     line.textContent = "No comparable prior-year figure";
     return line;
   }
   const difference = current - prior;
-  const arrow = difference > 0 ? "↑" : difference < 0 ? "↓" : "→";
   const lowerIsBetter = metric === "expenses" || metric === "ratio";
-  const tone = difference === 0 ? "flat" : (difference < 0) === lowerIsBetter ? "better" : "worse";
   const magnitude = Math.abs(difference);
-  const delta = metric === "ratio" ? `${amountFormat.format(magnitude)} pp`
-    : prior <= 0 && difference !== 0 ? euros.format(magnitude)
-    : percent.format(prior === 0 ? 0 : magnitude / prior);
-  const baseline = metric === "ratio" ? percent.format(prior / 100) : euros.format(prior);
-  line.append(element("strong", `${arrow} ${delta}`, `budget-delta ${tone}`),
-    element("span", `vs ${baseline}`));
+  const delta = metric === "ratio" ? `${magnitude > 0 && magnitude < 0.05 ? "<0.1" : percentagePoints.format(magnitude)} pp`
+    : difference === 0 ? percent.format(0)
+    : category && prior === 0 ? "New"
+    : prior <= 0 ? euros.format(magnitude)
+    : magnitude / prior < 0.0005 ? "<0.1%" : percent.format(magnitude / prior);
+  const format = metric === "ratio" ? (value) => percent.format(value / 100) : (value) => euros.format(value);
+  const baseline = `${showComparedTotal ? format(current) + " " : ""}vs ${format(prior)}`;
+  line.append(comparisonArrow(difference, delta, lowerIsBetter), element("span", baseline));
   return line;
+}
+
+const budgetLabels = {income: "Income", expenses: "Expenses"};
+
+function budgetMetrics(data) {
+  const tiles = element("div", undefined, "tiles budget-metrics");
+  const {comparison: compare} = data;
+  const delta = (metric) => compare && budgetDelta(metric, compare.current[metric], compare.prior[metric],
+    compare.current[metric] !== data[metric]);
+  const ratioDetail = data.ratio == null ? "No recorded income"
+    : compare && compare.current.ratio == null ? "No income on matching dates"
+    : compare && compare.prior.ratio == null ? "No prior-year income on matching dates"
+    : compare ? "" : "No matching prior-year statement dates";
+  showTiles(tiles, {
+    "Income": {value: euros.format(data.income), comparison: delta("income")},
+    "Expenses": {value: euros.format(data.expenses), comparison: delta("expenses")},
+    "Net cash flow": {value: euros.format(data.net), comparison: delta("net")},
+    "Expenses / income": {value: data.ratio == null ? "—" : percent.format(data.ratio / 100),
+      detail: ratioDetail, comparison: compare?.current.ratio != null && compare.prior.ratio != null && delta("ratio")},
+  });
+  return tiles;
 }
 
 function showBudgetAverages(data, output) {
@@ -586,51 +745,142 @@ function showBudgetAverages(data, output) {
   output.append(section);
 }
 
+function showAnnualBudget(data, output) {
+  const {account, annual, year} = data;
+  const previous = Number(year) - 1;
+  const caption = annual.comparison
+    ? `${year} vs ${previous} · Arrows compare dates covered in both years for each account`
+    : `${year} · No comparable statements for ${previous}`;
+  const filters = element("div", undefined, "budget-filters");
+  const basis = field("category-basis", "Show categories as",
+    {total: "Year total", average: "Monthly average"}, budgetCategoryBasis);
+  filters.append(basis);
+  const explanation = element("p", undefined, "budget-caption");
+  const breakdowns = element("div", undefined, "budget-breakdowns");
+  const render = () => {
+    const average = budgetCategoryBasis === "average";
+    const view = average ? annual.monthly_average : annual;
+    explanation.hidden = !average;
+    breakdowns.replaceChildren();
+    if (!view) {
+      explanation.textContent = "No complete statement months for this year.";
+      return;
+    }
+    if (average) {
+      const {month_count: months, compared_months: compared} = view;
+      explanation.textContent = `${months} complete ${months === 1 ? "month" : "months"} in ${year} · ` +
+        (compared ? `Arrows compare ${compared} matching ${compared === 1 ? "month" : "months"} in both years`
+          : "No comparable complete months last year");
+    }
+    const scope = {account, year, basis: budgetCategoryBasis};
+    for (const direction of ["expenses", "income"]) {
+      breakdowns.append(budgetBreakdown(direction, view[direction], view.breakdown[direction],
+        budgetLabels[direction], scope, average ? view.compared_months > 0 : Boolean(view.comparison)));
+    }
+  };
+  basis.querySelector("select").onchange = (event) => {
+    budgetCategoryBasis = event.target.value;
+    render();
+  };
+  output.append(element("p", caption, "budget-caption"), budgetMetrics(annual), filters, explanation, breakdowns);
+  render();
+}
+
 function showBudgetSummary(data, output) {
-  if (!data.accounts.length) {
-    output.append(element("p", "Import a Spuerkeess EUR bank statement or a transactions CSV to start your budget.", "card panel"));
+  if (!data.lifetime) {
+    output.append(element("p", "Import a Spuerkeess, BGL or N26 EUR bank statement, or a transactions CSV, to start your budget.", "card panel"));
     return;
   }
   const filters = element("div", undefined, "budget-filters");
   const account = field("account", "Account", Object.fromEntries([
-    ["", "All accounts"], ...data.accounts.map(({id, name}) => [id, name]),
+    ["", "All accounts · Personal budget"], ...data.accounts.map(({id, name}) => [id, name]),
   ]), data.account);
-  const month = field("month", "Month", Object.fromEntries(
-    data.months.map((stamp) => [stamp, monthLabel(stamp)])), data.month);
-  account.querySelector("select").onchange = (event) => openView("budget", {account: event.target.value, history: data.history});
-  month.querySelector("select").onchange = (event) => openView("budget", {account: data.account, month: event.target.value, history: data.history});
+  const month = field("month", "Period", Object.fromEntries([
+    ...[...data.years].reverse().map((year) => [`year:${year}`, `${year} · Annual`]),
+    ...data.months.map((stamp) => [stamp, monthLabel(stamp)]),
+  ]), data.year ? `year:${data.year}` : data.month);
+  account.querySelector("select").onchange = (event) => {
+    const id = event.target.value;
+    const months = id ? data.accounts.find((item) => item.id === id).months
+      : data.combined_months;
+    const params = {account: id};
+    if (data.year) {
+      if (months.some((stamp) => stamp.startsWith(data.year))) params.year = data.year;
+    } else if (months.length) {
+      params.month = months.includes(data.month) ? data.month : months[0];
+    }
+    openView("budget", params);
+  };
+  month.querySelector("select").onchange = (event) => {
+    const period = event.target.value;
+    const params = period.startsWith("year:") ? {year: period.slice(5)} : {month: period};
+    params.account = data.account;
+    openView("budget", params);
+  };
   filters.append(account, month);
-  const tiles = element("div", undefined, "tiles budget-metrics");
+  let scope = "Income includes incoming account transfers. Net cash flow deducts expenses and outgoing account transfers.";
+  if (!data.account) {
+    const through = new Intl.DateTimeFormat("en-GB", {dateStyle: "medium", timeZone: "UTC"})
+      .format(new Date(data.combined_through));
+    const shares = data.accounts.filter(({share}) => share !== 100)
+      .map(({name, share}) => `${share}% default share for ${name}`);
+    scope = [`Statements through ${through}`, ...shares, "Account transfers excluded"].join(" · ");
+  }
+  output.append(filters, element("p", scope, "budget-caption"));
+  if (data.year) {
+    showAnnualBudget(data, output);
+    return;
+  }
   const compare = data.comparison;
-  const comparison = (metric) => budgetDelta(metric, compare?.current[metric], compare?.prior[metric]);
-  showTiles(tiles, {
-    "Income": {value: euros.format(data.income), comparison: comparison("income")},
-    "Expenses": {value: euros.format(data.expenses), comparison: comparison("expenses")},
-    "Net cash flow": {value: euros.format(data.net), comparison: comparison("net")},
-    "Expenses / income": {value: data.ratio == null ? "Unavailable" : percent.format(data.ratio / 100),
-      comparison: comparison("ratio")},
-  });
-  const priorMonth = compare?.month ?? `${String(Number(data.month.slice(0, 4)) - 1).padStart(4, "0")}${data.month.slice(4)}`;
-  const period = `${monthLabel(data.month)} vs ${monthLabel(priorMonth)}`;
-  const caption = compare?.days == null ? period : `${period} · arrows compare ${compare.days} matching covered days`;
+  const label = monthLabel(data.month);
+  const period = compare ? `${label} vs ${monthLabel(compare.month)}` : label;
+  const captions = [period];
+  if (!data.account) {
+    const missing = data.accounts.filter((item) => !item.months.includes(data.month));
+    if (missing.length) captions.push(`No statement for ${missing.map(({name}) => name).join(", ")}`);
+  }
+  if (data.covered_days < data.month_days) {
+    captions.push(data.account ? `${data.covered_days} of ${data.month_days} days covered`
+      : `${data.covered_days} of ${data.month_days} days covered by every account`);
+  }
+  if (compare?.days != null) captions.push(`Arrows compare ${compare.days} matching days`);
+  if (!compare) captions.push("No comparable prior-year statement dates");
   const compositions = element("div", undefined, "budget-breakdowns");
   for (const direction of ["expenses", "income"]) {
-    compositions.append(budgetBreakdown(direction, data[direction], data.breakdown[direction]));
+    compositions.append(budgetBreakdown(direction, data[direction], data.breakdown[direction],
+      budgetLabels[direction], {account: data.account, month: data.month}, direction === "expenses" && Boolean(compare)));
   }
-  output.append(filters, element("p", caption, "budget-caption"), tiles, compositions);
+  output.append(element("p", captions.join(" · "), "budget-caption"), budgetMetrics(data));
+  if (compare || data.averages?.prior) {
+    output.append(element("p",
+      "Green indicates higher income or net cash flow, lower expenses, or a lower share spent. Red indicates the reverse.",
+      "budget-caption"));
+  }
+  output.append(element("p", "Budget totals exclude current investment movements, rental deposits, personal loan cash flows and purchases made on behalf of others.",
+      "budget-caption"), compositions);
   showBudgetAverages(data, output);
 }
 
 async function showBudgetCharts(data, output, cancelled) {
-  const controls = element("div", undefined, "budget-chart-controls");
-  const range = field("history", "Cash-flow history", {6: "6 months", 12: "12 months", all: "All months"}, data.history);
-  range.querySelector("select").onchange = (event) => openView("budget", {
-    account: data.account, month: data.month, history: event.target.value,
-  });
-  controls.append(range);
   const [monthly, daily, cumulative] = data.figures;
   const grid = element("div", undefined, "charts-grid budget-charts");
-  output.append(controls, grid);
+  output.append(grid);
+  if (data.year) {
+    if (!data.annual.changes.length) {
+      output.append(element("p", "Import statements with matching dates in consecutive years to see category changes.", "budget-caption"));
+      await renderDashboardCharts(grid, [monthly], cancelled);
+      return;
+    }
+    const series = ["expenses", "income"].flatMap((direction) => data.annual.changes
+      .filter((category) => category.direction === direction)
+      .map(({name, points}) => ({name: `${budgetLabels[direction]} · ${name}`, color: budgetCategoryColor(name), points, type: "bar"})));
+    await renderDashboardCharts(grid, [monthly, {
+      title: "Year-over-year change by category",
+      glossary: "Change in euros versus the preceding calendar year. Each account contributes only for dates with statements in both years. Gaps indicate years without comparable dates.",
+      seriesPicker: "Budget category", budget: true, axes: ["Change · EUR"], categories: data.years, series,
+    }], cancelled);
+    return;
+  }
 
   const {start, end, income, expenses, net} = data.lifetime;
   const section = element("section", undefined, "budget-lifetime");
@@ -640,7 +890,7 @@ async function showBudgetCharts(data, output, cancelled) {
   showTiles(tiles, {
     "Total income": {value: euros.format(income)},
     "Total expenses": {value: euros.format(expenses)},
-    "Total net cash flow": {value: euros.format(net)},
+    "Net cash flow": {value: euros.format(net)},
   });
   const chart = element("div");
   section.append(tiles, chart);
@@ -694,6 +944,17 @@ function showInvestmentSummary(data, output) {
 }
 
 function showInvestmentRecords(data, output) {
+  if (data.statement_history.length) {
+    const entries = data.statement_history.map(({day, value, contribution, withdrawal}) => [
+      day, ...[value, contribution, withdrawal].map((amount) => amount == null ? "—" : euros.format(Number(amount))),
+      [value != null ? "Copernico statement" : "", contribution != null || withdrawal != null ? "Bank statement" : ""]
+        .filter(Boolean).join(" + "),
+    ]);
+    investmentTable("Statement history", ["Date", "Portfolio value", "Contribution", "Withdrawal", "Source"], entries, output, {
+      collapsed: true,
+      note: "Portfolio values come from Copernico statements. Contributions and withdrawals use bank booking dates. Each fund has its own unit price.",
+    });
+  }
   if (data.positions.length) {
     const entries = data.positions.map((position) => {
       const instrument = element("div", undefined, "investment-fund");
@@ -734,11 +995,114 @@ function showInvestmentRecords(data, output) {
   }
 }
 
+const incomeMoney = (cents) => cents == null ? "—" : euros.format(cents / 100);
+const incomeChange = (cents) => cents > 0 ? "+" + incomeMoney(cents) : incomeMoney(cents);
+
+function showIncomeDetails(data, output) {
+  const {comparison, history} = data;
+  const panel = element("section", undefined, "card panel investment-panel");
+  const heading = element("div", undefined, "income-month-heading");
+  const options = Object.fromEntries(history.filter((row) => row.amounts).toReversed()
+    .map(({period}) => [period, monthLabel(period + "-01")]));
+  const picker = field("period", "Payslip month", options, comparison.period);
+  picker.querySelector("select").onchange = (event) => {
+    openView("income", {period: event.target.value});
+  };
+  heading.append(element("h2", "Payslip breakdown"), picker);
+  panel.append(heading);
+  const previous = comparison.previous;
+  const explainer = previous
+    ? `Changes show each line’s effect on pay versus ${options[previous]}.`
+    : "A month-over-month comparison needs a statement for the previous calendar month.";
+  panel.append(element("p", explainer, "reading-cutoff"));
+  const t = comparison.totals;
+  const tiles = element("div", undefined, "tiles");
+  showTiles(tiles, {
+    "Gross pay": {value: incomeMoney(t.gross)},
+    "Net before adjustments": {value: incomeMoney(t.net)},
+    "Net paid": {value: incomeMoney(t.paid)},
+  });
+  const bases = [`Subject to contributions ${incomeMoney(t.contribution_total)}`,
+    `taxable pay ${incomeMoney(t.taxable)}`];
+  if (t.taxable_np != null) bases.push(`non-periodic taxable pay ${incomeMoney(t.taxable_np)}`);
+  if (t.tax_exemptions) bases.push(`tax exemptions ${incomeMoney(t.tax_exemptions)}`);
+  if (comparison.salary_index) bases.push(`salary index ${comparison.salary_index}`);
+  const rows = comparison.lines.map((line) => {
+    const details = [];
+    if (!line.present) details.push("Absent this month");
+    if (line.present && line.quantity != null) details.push(
+      `${unitCount.format(Number(line.quantity))} × ${incomeMoney(line.unit_value)}`);
+    if (line.present && line.rate != null) details.push(
+      `${line.rate}% on ${incomeMoney(line.base)}`);
+    return [line.label, line.group, details.join(" · ") || "—",
+      incomeMoney(line.amount), incomeChange(line.change)];
+  });
+  const change = history.find((row) => row.period === comparison.period).change;
+  rows.push([element("strong", "Net paid"), "Total", "—",
+    element("strong", incomeMoney(t.paid)), element("strong", incomeChange(change))]);
+  panel.append(tiles, element("p", bases.join(" · "), "reading-cutoff"),
+    scrollableTable("Payslip breakdown", ["Component", "Group", "Basis", "Cash effect", "Change"], rows));
+  output.append(panel);
+}
+
+async function showIncome(data, output, cancelled) {
+  if (!data.history) return;
+  const {history, annual} = data;
+  const latest = history.at(-1);
+  const tiles = element("div", undefined, "tiles");
+  const period = monthLabel(latest.period + "-01");
+  showTiles(tiles, {
+    "Latest net paid": {value: incomeMoney(latest.amounts.paid),
+      detail: latest.change == null ? period : `${period} · ${incomeChange(latest.change)} vs prior month`},
+    "Latest base salary": {value: incomeMoney(latest.amounts.base), detail: period},
+    "Payslip coverage": {value: `${data.month_count} months`,
+      detail: `${monthLabel(data.start + "-01")} to ${monthLabel(data.end + "-01")}`},
+  });
+  const grid = element("div", undefined, "charts-grid");
+  const categories = history.map(({period}) => monthLabel(period + "-01"));
+  output.append(tiles, grid);
+  showIncomeDetails(data, output);
+  investmentTable("Annual payroll", ["Year", "Months", "Base salary", "Other gross earnings", "Gross pay",
+    "Social contributions", "Withholding", "Tax credits", "Recalculations", "Net before adjustments",
+    "After-net adjustments", "Net paid", "Net paid YoY"], annual.map(({year, months, amounts, matched_months, paid_change}) => [
+    String(year), `${months} / 12`, ...["base", "other_earnings", "gross", "social", "withholding", "credits",
+      "recalculations", "net", "after_net", "paid"].map((key) => incomeMoney(amounts?.[key])),
+    matched_months ? `${incomeChange(paid_change)} · ${matched_months} matching months` : "—",
+  ]), output);
+  investmentTable("Monthly payroll history", ["Month", "Base salary", "Gross pay", "Social contributions",
+    "Withholding", "Tax credits", "Net paid", "Change"], history.toReversed().map(({period, amounts, change}) => [
+    monthLabel(period + "-01"), ...["base", "gross", "social", "withholding", "credits", "paid"]
+      .map((key) => incomeMoney(amounts?.[key])), incomeChange(change),
+  ]), output, {collapsed: true, note: "Gaps in statement coverage appear without amounts."});
+  const fields = {gross: "Gross pay", taxable: "Taxable pay", withholding: "Income tax withheld"};
+  const checks = annual.flatMap(({year, amounts, difference, certificate}) => Object.entries(certificate).map(([key, value]) => [
+    String(year), fields[key], incomeMoney(value), incomeMoney(amounts?.[key]), incomeChange(difference[key]),
+  ]));
+  if (checks.length) investmentTable("Annual certificate checks",
+    ["Year", "Measure", "Certificate", "Monthly statements", "Difference"], checks, output,
+    {collapsed: true, note: "Differences compare the 12 monthly statements with the extracted certificate totals."});
+  investmentTable("Imported documents", ["Local file", "Classification"], data.documents.map(({source, kind}) => [source, kind]),
+    output, {collapsed: true, note: "The payroll charts use monthly statements. Certificates provide annual cross-checks."});
+  const series = [
+    {name: "Base salary", type: "line", points: history.map(({amounts}) => amounts ? amounts.base / 100 : null)},
+    {name: "Gross pay", type: "line", points: history.map(({amounts}) => amounts ? amounts.gross / 100 : null)},
+    {name: "Net paid", type: "line", points: history.map(({amounts}) => amounts ? amounts.paid / 100 : null)},
+  ];
+  await renderDashboardCharts(grid, [
+    {title: "Pay over time", axes: ["EUR"], categories, series},
+    {title: "Payroll components over time", axes: ["Cash effect · EUR"], categories,
+      glossary: "Negative amounts reduce the payment. Missing payslips leave a gap in the chart.",
+      seriesPicker: "Payroll component", series: data.components.map(({label, points}) => ({
+        name: label, type: "line", points: points.map((amount) => amount == null ? null : amount / 100),
+      }))},
+  ], cancelled);
+}
+
 async function display() {
   const requestId = ++sequence;
   const [section, query] = location.hash.slice(1).split("?");
   const params = new URLSearchParams(query);
-  const next = ["vehicle", "investments", "budget"].includes(section) ? section : "utilities";
+  const next = ["vehicle", "investments", "income", "budget"].includes(section) ? section : "utilities";
   const vehicle = next === "vehicle";
   const utility = next === "utilities";
   const investing = next === "investments";
@@ -803,6 +1167,8 @@ async function display() {
     }
     if (investing) (portfolio ? showPortfolioSummary : pension ? showPensionSummary : showInvestmentSummary)(data, output);
     if (budgeting) showBudgetSummary(data, output);
+    if (next === "income") await showIncome(data, output, cancelled);
+    if (cancelled()) return;
     if (data.message) history.append(element("p", data.message, "card panel"));
     if (data.metrics) {
       const tiles = element("div", undefined, "tiles");

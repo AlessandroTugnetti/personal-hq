@@ -110,9 +110,13 @@ def _non_purchase_maintenance(maintenance: pd.DataFrame) -> pd.DataFrame:
 
 def vehicle_metrics(data: CarDataBundle) -> dict:
     latest_date, latest_km = _latest_odometer_snapshot(data)
-    _, ownership_km = _ownership_start_snapshot(data)
+    ownership_date, ownership_km = _ownership_start_snapshot(data)
     distance = max(latest_km - ownership_km, 0) if latest_km is not None and ownership_km is not None else None
-    costs = pd.concat([data.fueling.get("TotalCost", pd.Series(dtype=float)),
+    fueling = data.fueling
+    if not fueling.empty and pd.notna(ownership_date):
+        fueling_dates = pd.to_datetime(fueling.get("date", fueling.get("event_date")), errors="coerce")
+        fueling = fueling.loc[fueling_dates.ge(ownership_date)]
+    costs = pd.concat([fueling.get("TotalCost", pd.Series(dtype=float)),
                        _non_purchase_maintenance(data.maintenance).get("TotalCost", pd.Series(dtype=float))])
     spent = pd.to_numeric(costs, errors="coerce").sum(min_count=1)
     fuel = _fueling_insights(data.fueling)
@@ -162,18 +166,21 @@ def _odometer_figure(data: CarDataBundle) -> go.Figure:
 def _fueling_figure(data: CarDataBundle) -> go.Figure:
     fig = go.Figure()
     if not data.fueling.empty:
-        frame = data.fueling.sort_values("date", kind="stable")
-        litres = frame["Liters"]
-        paid = frame["TotalCost"]
+        frame = data.fueling.reindex(columns=["date", "Liters", "TotalCost"]).sort_values("date", kind="stable")
+        litres = pd.to_numeric(frame["Liters"], errors="coerce")
+        paid = pd.to_numeric(frame["TotalCost"], errors="coerce")
         measures = {
             "Litres": ("L", litres),
             "Amount paid": ("€", paid),
             "Price per litre": ("€/L", paid.div(litres.where(litres.gt(0)))),
         }
-        for name, (_, values) in measures.items():
-            fig.add_trace(go.Bar(x=frame["date"], y=values, name=name))
-        fig.update_layout(meta={"measure_units": {name: unit for name, (unit, _) in measures.items()}})
-        fig.update_yaxes(title_text="L")
+        units = {}
+        for name, (unit, values) in measures.items():
+            if values.notna().any():
+                units[name] = unit
+                fig.add_trace(go.Bar(x=frame["date"], y=values, name=name))
+        fig.update_layout(meta={"measure_units": units})
+        fig.update_yaxes(title_text=next(iter(units.values()), None))
     fig.update_xaxes(title_text="Date")
     return apply_dashboard_layout(fig, "Fueling history")
 
@@ -181,7 +188,7 @@ def _fueling_figure(data: CarDataBundle) -> go.Figure:
 def _maintenance_figure(data: CarDataBundle) -> go.Figure:
     frame = _non_purchase_maintenance(data.maintenance)
     fig = go.Figure()
-    if not frame.empty:
+    if not frame.empty and "TotalCost" in frame:
         dates = pd.to_datetime(frame["date"], errors="coerce").dt.to_period("M").dt.to_timestamp()
         costs = pd.to_numeric(frame["TotalCost"], errors="coerce").groupby(dates).sum(min_count=1)
         fig.add_trace(go.Bar(x=costs.index, y=costs, name="Maintenance cost", marker_color=PALETTE[5]))

@@ -43,6 +43,8 @@ def chart_data(figure):
             series[-1]["unit"] = measure_units[trace.name]
         if not bar and trace.line.shape == "hv":
             series[-1]["step"] = "end"
+        if not bar and metadata.get("budget") and trace.line.color:
+            series[-1].update(lineWidth=trace.line.width, color=trace.line.color, dashed=trace.line.dash == "dash")
     labels = list(categories)
     if labels and all(label[:4].isdigit() and label[4:5] == "-" for label, _ in labels):
         labels.sort()
@@ -55,7 +57,7 @@ def chart_data(figure):
     chart = {"title": layout.title.text or "", "glossary": metadata.get("glossary"),
             "timeline": metadata.get("timeline", False), "axes": axes,
             "categories": [label for label, _ in labels], "series": series}
-    for option in ("budget", "day_ticks"):
+    for option in ("budget", "day_ticks", "month_ticks"):
         if metadata.get(option):
             chart[option] = True
     return chart

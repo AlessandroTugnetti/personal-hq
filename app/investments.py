@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 from contextlib import closing, contextmanager
-from collections import defaultdict
+from collections import Counter, defaultdict
 from datetime import date, datetime
 from decimal import Decimal, InvalidOperation
 from hashlib import sha256
@@ -54,7 +54,9 @@ def italian_amount(value):
 def pdf_pages(content):
     with pdfplumber.open(BytesIO(content)) as pdf:
         for page in pdf.pages:
-            yield [" ".join(line.split()) for line in (page.extract_text() or "").splitlines()]
+            lines = (page.extract_text() or "").splitlines()
+            page.close()
+            yield [" ".join(line.split()) for line in lines]
 
 
 def copernico_pdf(content):
@@ -268,7 +270,7 @@ def pension_overview():
     }
 
 
-def overview(query):
+def overview(query, bank_movements=()):
     if query.get("provider") == "pension":
         return pension_overview()
     with ledger() as db:
@@ -282,6 +284,19 @@ def overview(query):
     ]
     positions = json.loads(statements[-1][1]) if statements else []
     statement_day, total = snapshots[-1] if snapshots else (None, Decimal(0))
+    values = dict(snapshots)
+    contributions, withdrawals = Counter(), Counter()
+    for provider, day, cents in bank_movements:
+        if provider == "copernico" and cents > 0:
+            contributions[day] += cents
+        elif provider == "copernico" and cents < 0:
+            withdrawals[day] -= cents
+    statement_history = [
+        dict(day=day, value=str(values[day]) if day in values else None,
+             contribution=str(Decimal(contributions[day]) / 100) if day in contributions else None,
+             withdrawal=str(Decimal(withdrawals[day]) / 100) if day in withdrawals else None)
+        for day in sorted(values.keys() | contributions.keys() | withdrawals.keys(), reverse=True)
+    ]
     cumulative = go.Figure(layout=dict(
         title="Fund performance since subscription", yaxis_title="NAV change (%)",
         meta={"timeline": True, "glossary": "Change in each fund’s NAV in its quote currency, starting at the first available quote on or after subscription. Excludes your cash flows, personal fees and currency conversion. Check the first quote date under each position."},
@@ -319,6 +334,7 @@ def overview(query):
         figures.append(recorded)
     return {
         "statement_day": statement_day, "total": str(total),
+        "statement_history": statement_history,
         "positions": sorted(positions, key=lambda row: Decimal(row["value"]), reverse=True),
         "requests": [{"day": day, **row} for day, entries in requests for row in json.loads(entries)],
         "figures": figures, "priced_funds": len({isin for isin, _ in plotted}),
@@ -345,6 +361,8 @@ def portfolio_overview(bank_movements):
     unmatched_pension = pension_flows.copy()
     movements = [("pension", day, amount, "Pension statement") for day, amount in pension_flows if amount]
     for provider, day, cents in bank_movements:
+        if provider == "other_funds":
+            sources.setdefault(provider, ("Other funds", None, None))
         amount = Decimal(cents) / 100
         if provider == "pension" and amount > 0:
             matching = [(abs((date.fromisoformat(day) - date.fromisoformat(booked)).days), index)
@@ -381,12 +399,11 @@ def portfolio_overview(bank_movements):
             withdrawals.append(-float(withdrawal))
             net.append(float(balance))
             month = date(month.year + (month.month == 12), month.month % 12 + 1, 1)
-        flow = go.Figure(layout=dict(title="Investment cash flows", yaxis_title="Monthly EUR",
-            yaxis2={"title": "Cumulative EUR"}, barmode="relative", meta={
-            "glossary": "Contributions add to invested capital. Withdrawals reduce it. The line accumulates recorded contributions minus withdrawals. Fund price changes and order requests are excluded."}))
+        flow = go.Figure(layout=dict(title="Investment cash flows", yaxis_title="EUR", barmode="relative", meta={
+            "glossary": "Bars show monthly contributions and withdrawals. The line accumulates recorded contributions minus withdrawals. Fund price changes and order requests are excluded."}))
         flow.add_bar(name="Invested", x=timeline, y=deposits)
         flow.add_bar(name="Withdrawn", x=timeline, y=withdrawals)
-        flow.add_scatter(name="Cumulative net invested", x=timeline, y=net, mode="lines", yaxis="y2")
+        flow.add_scatter(name="Cumulative net invested", x=timeline, y=net, mode="lines")
         figures.append(flow)
 
     return {
@@ -394,6 +411,7 @@ def portfolio_overview(bank_movements):
         "invested": str(sum(invested.values())),
         "withdrawn": str(sum(withdrawn.values())),
         "sources": [dict(provider=provider, name=name, day=day, value=str(value) if value is not None else None,
+                         cash_flow_only=provider == "other_funds",
                          weight=float(100 * value / total) if value is not None and total else None,
                          invested=str(invested[provider]), withdrawn=str(withdrawn[provider]),
                          movement_count=sum(movement[0] == provider for movement in movements))
