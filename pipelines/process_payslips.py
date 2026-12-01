@@ -23,6 +23,7 @@ from config.paths import get_paths
 AMOUNT = r"[+-]?(?:\d{1,3}(?:\.\d{3})+|\d+),\d{2}"
 MONTHS = "January February March April May June July August September October November December".split()
 PERIOD = re.compile(rf"\b({'|'.join(MONTHS)})\s*[-–]?\s*(20\d{{2}})\b", re.IGNORECASE)
+PAYROLL_HEADER = re.compile(r"(Work\s+Designation[^\n]*(?:\n|$))")
 PAY_CODES = {
     "0001": "Base salary", "1122": "One-off bonus", "1975": "Bike maintenance contribution",
     "2100": "Employee chamber contribution", "1700": "Meal voucher employee share",
@@ -44,14 +45,20 @@ def compact(value: str) -> str:
 
 
 def parse_monthly(text: str, source: str) -> dict:
-    header, _, body = re.split(r"(Work\s+Designation[^\n]*\n)", text, maxsplit=1)
+    sections = PAYROLL_HEADER.split(text, maxsplit=1)
+    if len(sections) != 3:
+        raise ValueError("Missing payroll header")
+    header, _, body = sections
     period = PERIOD.search(header)
     if not period:
         raise ValueError("Missing payroll month")
     month = date(int(period[2]), MONTHS.index(period[1].title()) + 1, 1).strftime("%Y-%m")
-    body, _, footer = re.split(
+    sections = re.split(
         r"(Annual\s*cumul[^\n]*\n)", body, maxsplit=1, flags=re.IGNORECASE
     )
+    if len(sections) != 3:
+        raise ValueError("Missing annual payroll totals")
+    body, _, footer = sections
     totals = {}
     lines = []
     components = set()
@@ -61,7 +68,7 @@ def parse_monthly(text: str, source: str) -> dict:
             continue
         label, *fields = re.split(r"\s{2,}", line.strip())
         code = None
-        if re.fullmatch(r"\d{4}", label):
+        if fields and re.fullmatch(r"\d{4}", label):
             code, label = label, fields.pop(0)
         elif match := re.match(r"^(\d{4})\s+(.+)$", label):
             code, label = match.groups()
@@ -189,7 +196,7 @@ def build_ledger(source_dir: Path) -> dict:
                     certificates.append(certificate)
                     documents.append({"source": source, "kind": "Annual certificate"})
                     continue
-            if re.search(r"Work\s+Designation", text) and "netpaymentamount" in compact(text):
+            if PAYROLL_HEADER.search(text) or "netpaymentamount" in compact(text):
                 statement = parse_monthly(text, source)
                 period = statement["period"]
                 if period in months:

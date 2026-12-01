@@ -1,4 +1,4 @@
-"""Install the dashboard as a macOS login service."""
+"""Run Personal HQ locally or manage its macOS login service."""
 import argparse
 import os
 from pathlib import Path
@@ -12,16 +12,23 @@ LABEL = "io.utilities-dashboard"
 AGENT = Path.home() / "Library" / "LaunchAgents" / f"{LABEL}.plist"
 
 
+def open_dashboard():
+    subprocess.run([sys.executable, "-B", "-m", "app.owner_access"], cwd=ROOT, check=True)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("action", choices=["install", "uninstall", "open"])
+    parser.add_argument("action", choices=["run", "open", "install", "uninstall"])
     parser.add_argument("--no-open", action="store_true", help="Install without authorizing a browser.")
     args = parser.parse_args()
+    if args.action == "run":
+        os.chdir(ROOT)
+        os.execv(sys.executable, [sys.executable, "-B", "-m", "app.dashboard"])
+    if args.action == "open":
+        open_dashboard()
+        return
     if sys.platform != "darwin":
         parser.error("This installer requires macOS.")
-    if args.action == "open":
-        subprocess.run([sys.executable, "-B", "-m", "app.owner_access"], cwd=ROOT, check=True)
-        return
 
     domain = f"gui/{os.getuid()}"
     if AGENT.exists():
@@ -54,7 +61,7 @@ def main():
     subprocess.run(["launchctl", "bootstrap", domain, str(AGENT)], check=True)
     print("Dashboard login service installed.")
     if not args.no_open:
-        subprocess.run([sys.executable, "-B", "-m", "app.owner_access"], cwd=ROOT, check=True)
+        open_dashboard()
 
 
 if __name__ == "__main__":

@@ -1,26 +1,23 @@
 # Personal HQ
 
-A self-hosted browser app for Leneda electricity and gas, utility bills, vehicle records, investments, and household budgeting. It includes year-over-year consumption cards, invoice imports, and CSV exports. The [al-folio project site](https://alessandrotugnetti.github.io/personal-hq/) carries the setup guide and opens the dashboard running on your computer. Each installation stores its credentials and records on its own host.
+A self-hosted browser app for electricity and gas, utility bills, vehicle records, investments, household budgeting, and income from payslips. Each installation stores its credentials and records on its own host. [Personal HQ project site](https://alessandrotugnetti.github.io/personal-hq/)
 
 ## Install
 
-Clone this repository on the host that will store the records. Create a local configuration from the example.
+Use Python 3.14 and clone the repository into the folder where you want to keep Personal HQ. The app keeps its environment in `.venv/`, credentials in `.env`, and private records and browser authorization in `data/` by default. Create `.env` only when you need local configuration.
 
 ```sh
-cd ~
-git clone https://github.com/AlessandroTugnetti/personal-hq.git
-cd personal-hq
-cp .env.example .env
-chmod 600 .env
-mkdir -p data logs
-```
-
-**macOS with Python 3.14.** Install the dashboard as a login service once. Keep the checkout and its data in locations the background service can access. For example, use `~/personal-hq` for the checkout and `~/Library/Application Support/Personal HQ` for a separate data directory. macOS privacy controls can block a background service from reading Desktop or Documents. Installation opens and authorizes the default browser. The service starts when you sign in and restarts after a crash.
-
-```sh
+git clone https://github.com/AlessandroTugnetti/personal-hq.git "Personal HQ"
+cd "Personal HQ"
 python3.14 -m venv .venv
 .venv/bin/python -m pip install -r requirements.lock
-.venv/bin/python scripts/dashboard_service.py install
+.venv/bin/python scripts/dashboard_service.py run
+```
+
+Keep that terminal open while using the app. In another terminal in the same folder, authorize the browser once.
+
+```sh
+.venv/bin/python scripts/dashboard_service.py open
 ```
 
 Open **Open my dashboard** on the [project site](https://alessandrotugnetti.github.io/personal-hq/) or bookmark the [local dashboard](http://127.0.0.1:8501/). It works on the computer where the app runs. The public page has no connection to your private data.
@@ -33,11 +30,11 @@ Each card ranks up to three historical consumption peaks. The day card compares 
 
 The dashboard uses styles from [Gentelella v4.2.2](https://github.com/ColorlibHQ/gentelella/tree/v4.2.2) and interactive [Apache ECharts](https://echarts.apache.org/) charts. The browser loads the chart bundle from the local app when needed. To rebuild the bundled chart assets, run `npm --prefix assets/echarts ci` and `npm --prefix assets/echarts run build`.
 
-Existing installations can update in place using their original checkout and data folders. Keep using the same browser address to retain existing authorization.
+To update, stop the app, run `git pull --ff-only` and reinstall from `requirements.lock`, then start it again. Keep the same data directory and browser address to retain browser authorization. To configure Leneda, run `(umask 077; cp -n .env.example .env)` and edit `.env` locally.
 
-Run the install command again to restart after configuration changes. Use `open` in place of `install` to authorize the current default browser again, or `uninstall` to remove the login service. On another operating system, start `.venv/bin/python -m app.dashboard` and run `.venv/bin/python -m app.owner_access` once to authorize the browser.
+On macOS, `.venv/bin/python scripts/dashboard_service.py install` is available for automatic startup at sign-in. It creates a registration in `~/Library/LaunchAgents` and writes logs under `logs/` in the checkout. macOS privacy controls can prevent a background service from accessing Desktop or Documents. Run `install` again to restart it after updates, or use `uninstall` from the installed checkout before switching to foreground mode or moving the checkout.
 
-Use a private browser profile in your operating system account. If you need to revoke all browser authorizations, stop the service, remove the private `.dashboard-owner` file inside the data directory, and reinstall the service to generate a new key. Treat this file like a credential when backing up.
+Use a private browser profile in your operating system account. To revoke all browser authorizations, stop the app, remove `.dashboard-owner` inside the data directory, start the app again and run `open`. Treat this file like a credential when backing up.
 
 ## Income
 
