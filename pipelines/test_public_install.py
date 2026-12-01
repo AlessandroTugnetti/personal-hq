@@ -59,6 +59,7 @@ def test_empty_dashboard_opens_all_modules():
         ("investments", ""),
         ("investments", "provider=overview"),
         ("budget", ""),
+        ("income", ""),
         *(("vehicle", f"view={view}") for view in ("overview", "fueling", "maintenance", "tasks")),
     ):
         status, body = request(app, f"/api/view/{view}", query=options)
@@ -454,10 +455,12 @@ def test_owner_and_write_guards():
 
 
 def test_owner_key_is_stable_and_private(tmp_path):
-    value = owner_access.owner_key(tmp_path)
+    data_dir = tmp_path / "data"
+    value = owner_access.owner_key(data_dir)
     assert len(value) == 43
-    assert owner_access.owner_key(tmp_path) == value
-    assert (tmp_path / ".dashboard-owner").stat().st_mode & 0o777 == 0o600
+    assert owner_access.owner_key(data_dir) == value
+    assert data_dir.stat().st_mode & 0o777 == 0o700
+    assert (data_dir / ".dashboard-owner").stat().st_mode & 0o777 == 0o600
 
 
 def test_vehicle_uses_recent_fueling_to_plan_and_persists_task_completion():

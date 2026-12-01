@@ -18,6 +18,7 @@ ORIGIN = f"http://{HOST}:{PORT}"
 def owner_key(data_dir: Path) -> str:
     path = data_dir / ".dashboard-owner"
     if not path.exists():
+        data_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
         # Publish a complete private file even if setup and startup overlap.
         with NamedTemporaryFile(mode="w", encoding="ascii", dir=data_dir, delete=False) as temporary:
             pending = Path(temporary.name)
