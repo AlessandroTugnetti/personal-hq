@@ -13,7 +13,7 @@ credentials.*
 secrets.*
 
 # Private inputs and operational state
-data/
+data
 logs/
 private/
 environments/
