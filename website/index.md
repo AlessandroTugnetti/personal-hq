@@ -17,7 +17,7 @@ description: Track utilities, vehicle records, investments, household spending, 
 
 ## Open your dashboard
 
-Set up the app using the guide above. On macOS, you can start it automatically at sign-in and open the local address directly in Chrome. Your browser remembers its authorization.
+On macOS, [set the app to start at sign-in](https://github.com/AlessandroTugnetti/personal-hq#start-at-sign-in-on-macos) and open the local address directly in Chrome. Your browser remembers its authorization.
 
 <a class="dashboard-button" href="http://127.0.0.1:8501/" rel="noreferrer">Open my dashboard</a>
 

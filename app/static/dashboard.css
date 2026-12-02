@@ -21,13 +21,6 @@ button, input, select { font: inherit; }
 .nav-link.active { box-shadow: inset 3px 0 var(--primary); }
 .nav-link .icon { opacity: .84; }
 .nav-link.active .icon { color: var(--primary); }
-.icon-income { display: inline-grid; place-items: center; font-weight: 700; }
-.icon-budget { display: inline-flex; }
-.icon-budget::before, .icon-budget::after {
-  content: ""; width: 50%; height: 100%; background: currentColor;
-  clip-path: polygon(50% 6%, 100% 36%, 67% 36%, 67% 85%, 33% 85%, 33% 36%, 0 36%);
-}
-.icon-budget::after { transform: rotate(180deg); }
 .sidebar-footer {
   margin-block-start: auto;
   padding: var(--space-4);
@@ -50,6 +43,13 @@ body[data-nav="compact"] .sidebar-footer { display: none; }
 body[data-nav="compact"] .nav-link { justify-content: center; }
 
 .icon { display: inline-block; width: 1.12rem; height: 1.12rem; flex: none; }
+.icon-income { display: inline-grid; place-items: center; font-weight: 700; line-height: 1; }
+.icon-budget { display: inline-flex; }
+.icon-budget::before, .icon-budget::after {
+  content: ""; width: 50%; height: 100%; background: currentColor;
+  clip-path: polygon(50% 6%, 100% 36%, 67% 36%, 67% 85%, 33% 85%, 33% 36%, 0 36%);
+}
+.icon-budget::after { transform: rotate(180deg); }
 .icon-menu { background: repeating-linear-gradient(to bottom, currentColor 0 1.5px, transparent 1.5px 6px) center / 16px 14px no-repeat; }
 .icon-energy { background: currentColor; clip-path: polygon(56% 0, 15% 54%, 46% 54%, 38% 100%, 89% 38%, 57% 38%, 66% 0); }
 .icon-gas { background: currentColor; clip-path: polygon(54% 0, 74% 31%, 90% 59%, 85% 80%, 69% 96%, 38% 100%, 16% 81%, 10% 60%, 19% 40%, 35% 62%, 49% 36%); }

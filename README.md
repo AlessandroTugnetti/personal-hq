@@ -32,7 +32,9 @@ The dashboard uses styles from [Gentelella v4.2.2](https://github.com/ColorlibHQ
 
 To update, stop the app, run `git pull --ff-only` and reinstall from `requirements.lock`, then start it again. Keep the same data directory and browser address to retain browser authorization. To configure Leneda, run `(umask 077; cp -n .env.example .env)` and edit `.env` locally.
 
-On macOS, stop any foreground dashboard and run `.venv/bin/python scripts/dashboard_service.py install` once for automatic startup at sign-in. Use `install --no-open` if you have already authorized your browser. The installer checks that the app is responding. Then open [the local address](http://127.0.0.1:8501/) in Chrome without a Terminal window. The macOS registration is in `~/Library/LaunchAgents` and the logs are in `logs/` inside the checkout. If your data directory is set via `UTILITIES_DATA_DIR` in your shell, the service retains that path. macOS privacy controls can prevent a background service from accessing Desktop or Documents. Run `install` again to restart it after updates, or use `uninstall` before moving the checkout.
+### Start at sign-in on macOS
+
+Stop any foreground dashboard and run `.venv/bin/python scripts/dashboard_service.py install` once. Use `install --no-open` if you have already authorized your browser. The installer checks that the app is responding. Then open [the local address](http://127.0.0.1:8501/) in Chrome without a Terminal window. The macOS registration is in `~/Library/LaunchAgents` and the logs are in `logs/` inside the checkout. If your data directory is set via `UTILITIES_DATA_DIR` in your shell, the service retains that path. macOS privacy controls can prevent a background service from accessing Desktop or Documents. Run `install` again to restart it after updates, or use `uninstall` before moving the checkout.
 
 Use a private browser profile in your operating system account. To revoke all browser authorizations, stop the app, remove `.dashboard-owner` inside the data directory, start the app again and run `open`. Treat this file like a credential when backing up.
 
