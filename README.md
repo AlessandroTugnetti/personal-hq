@@ -68,8 +68,9 @@ provider. Confirmed contract dates or private records can be stored in
 `data/timeline.json`. The top-level keys are `electricity`, `gas`, `investments`,
 `income`, and `vehicle`. Each holds a list of objects with `date` (`YYYY-MM-DD`
 or `YYYY-MM` when only the month is known), `label`, and an optional `note`.
-The app also marks the first documented Copernico SIM investment. **Timeline
-dates** under a chart shows the source or precision when provided.
+The app also marks the first documented records for Copernico SIM and Spuerkeess
+S-Pension. **Timeline dates** under a chart shows the source or precision when
+provided.
 
 ## Add records
 

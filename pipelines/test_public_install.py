@@ -145,7 +145,12 @@ def test_budget_reconciles_import_and_updates_totals_without_double_counting_pen
         {"provider": "Pension plan", "day": "2025-01-21", "amount": "100", "evidence": "Pension statement"}
     ]
     assert [source["movement_count"] for source in data["sources"]] == [0, 1]
-    assert data["figures"][0]["series"][-1]["points"] == [100]
+    cash_flow = data["figures"][0]
+    assert cash_flow["series"][-1]["points"] == [100]
+    assert cash_flow["categories"] == ["2025-01-31"]
+    assert cash_flow["milestones"] == [
+        {"date": "2025-01-20", "label": "Spuerkeess S-Pension", "note": "First documented pension record"},
+    ]
 
     later = (b"account,date,description,amount\n"
              b"Other account,2025-02-21,Plan prev. vieillesse,-100\n"
@@ -294,6 +299,9 @@ def test_pension_import_preserves_statement_dates_and_separates_nav_from_value(m
     assert data["documented_contributions"] == "200.00" and data["fund_change"] == 25
     value, nav = data["figures"]
     assert value["categories"] == nav["categories"] == ["2025-01-10", "2025-04-10"]
+    assert value["milestones"] == nav["milestones"] == [
+        {"date": "2025-01-10", "label": "Spuerkeess S-Pension", "note": "First documented pension record"},
+    ]
     assert value["series"][0]["points"] == [100, 300]
     assert nav["series"][0]["points"] == [0, 25]
     assert json.loads(request(app, view)[1])["positions"] == []

@@ -1,6 +1,7 @@
 """Import investment statements, requests and prices into a private local ledger."""
 from __future__ import annotations
 
+from calendar import monthrange
 from contextlib import closing, contextmanager
 from collections import Counter, defaultdict
 from datetime import date, datetime
@@ -234,7 +235,14 @@ def import_nav(content):
     return f"Saved {len(quotes):,} NAV observations."
 
 
-def pension_overview():
+def pension_start(statement_day, bank_movements):
+    dates = [day for provider, day, cents in bank_movements if provider == "pension" and cents > 0]
+    if statement_day:
+        dates.append(statement_day)
+    return [{"date": min(dates), "label": "Spuerkeess S-Pension", "note": "First documented pension record"}] if dates else []
+
+
+def pension_overview(bank_movements=()):
     with ledger() as db:
         ready = db is not None and db.execute(
             "SELECT 1 FROM sqlite_master WHERE name = 'pension_statements'"
@@ -261,6 +269,9 @@ def pension_overview():
         ))
         performance.add_scatter(name="LUX-PENSION 100%", mode="lines", x=dates, y=returns)
         figures = [balance, performance]
+        start = pension_start(dates[0], bank_movements)
+        for figure in figures:
+            annotate(figure, start, include_earlier=True)
     return {
         "statements": [dict(day=day, value=value, contribution=contribution, nav=nav)
                        for day, value, contribution, nav in reversed(rows)],
@@ -281,7 +292,7 @@ def copernico_start(positions, contributions):
 
 def overview(query, bank_movements=()):
     if query.get("provider") == "pension":
-        return pension_overview()
+        return pension_overview(bank_movements)
     with ledger() as db:
         statements = [] if db is None else db.execute("SELECT * FROM statements ORDER BY day").fetchall()
         requests = [] if db is None else db.execute("SELECT day, entries FROM requests ORDER BY day DESC, digest").fetchall()
@@ -356,12 +367,12 @@ def overview(query, bank_movements=()):
 def portfolio_overview(bank_movements):
     """Combine reported values and documented cash flows across providers."""
     with ledger() as db:
-        statement = None if db is None else db.execute(
-            "SELECT day, positions FROM statements ORDER BY day DESC LIMIT 1").fetchone()
+        statements = [] if db is None else db.execute("SELECT day, positions FROM statements ORDER BY day").fetchall()
         pension = [] if db is None or not db.execute(
             "SELECT 1 FROM sqlite_master WHERE name = 'pension_statements'").fetchone() else db.execute(
             "SELECT day, value, contribution FROM pension_statements ORDER BY day").fetchall()
 
+    statement = statements[-1] if statements else None
     sources = {
         "copernico": ("Copernico SIM", statement[0] if statement else None,
                       sum((Decimal(row["value"]) for row in json.loads(statement[1])), Decimal(0))
@@ -404,7 +415,7 @@ def portfolio_overview(bank_movements):
         timeline, deposits, withdrawals, net = [], [], [], []
         balance = Decimal(0)
         while month.isoformat()[:7] <= last:
-            timeline.append(month.isoformat())
+            timeline.append(month.replace(day=monthrange(month.year, month.month)[1]).isoformat())
             deposit, withdrawal = monthly.get(month.isoformat()[:7], (Decimal(0), Decimal(0)))
             balance += deposit - withdrawal
             deposits.append(float(deposit))
@@ -416,8 +427,9 @@ def portfolio_overview(bank_movements):
         flow.add_bar(name="Invested", x=timeline, y=deposits)
         flow.add_bar(name="Withdrawn", x=timeline, y=withdrawals)
         flow.add_scatter(name="Cumulative net invested", x=timeline, y=net, mode="lines")
-        starts = copernico_start(json.loads(statement[1]) if statement else (),
+        starts = copernico_start((position for _, rows in statements for position in json.loads(rows)),
                                  [day for provider, day, cents in bank_movements if provider == "copernico" and cents > 0])
+        starts.extend(pension_start(pension[0][0] if pension else None, bank_movements))
         figures.append(annotate(flow, [*starts, *local_milestones("investments")], include_earlier=True, date_axis=True))
 
     return {

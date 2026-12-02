@@ -36,12 +36,10 @@ MAX_BANK_PDF = 32 * 1024 * 1024
 
 
 def investment_view(query):
-    provider = query.get("provider")
-    if provider == "overview":
-        return investments.portfolio_overview(budget.investment_movements())
-    if provider == "pension":
-        return investments.pension_overview()
-    return investments.overview(query, budget.investment_movements())
+    bank_movements = budget.investment_movements()
+    if query.get("provider") == "overview":
+        return investments.portfolio_overview(bank_movements)
+    return investments.overview(query, bank_movements)
 
 
 VIEWS = {"status": lambda _: views.status(), "energy": views.energy, "bills": views.bills,
