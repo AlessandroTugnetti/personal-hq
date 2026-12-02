@@ -5,6 +5,7 @@ from tempfile import NamedTemporaryFile
 from time import monotonic, sleep
 from urllib.error import URLError
 from urllib.request import ProxyHandler, build_opener
+import argparse
 import os
 import webbrowser
 
@@ -37,19 +38,28 @@ def owner_key(data_dir: Path) -> str:
     return value
 
 
-def main():
+def wait_until_ready():
     opener = build_opener(ProxyHandler({}))
     deadline = monotonic() + 20
     while True:
         try:
             with opener.open(f"{ORIGIN}/health", timeout=1) as response:
                 if response.read(16) == b"ok":
-                    break
+                    return
         except (URLError, TimeoutError):
             pass
         if monotonic() > deadline:
             raise SystemExit("The local dashboard has not started. Check its error log.")
         sleep(0.25)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--check", action="store_true", help="Check startup without opening a browser.")
+    args = parser.parse_args()
+    wait_until_ready()
+    if args.check:
+        return
     key = owner_key(load_settings().paths.data_dir)
     # A query distinguishes setup from an already-open dashboard tab.
     if not webbrowser.open(f"{ORIGIN}/?setup#authorize={key}"):

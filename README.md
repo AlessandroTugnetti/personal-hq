@@ -32,17 +32,17 @@ The dashboard uses styles from [Gentelella v4.2.2](https://github.com/ColorlibHQ
 
 To update, stop the app, run `git pull --ff-only` and reinstall from `requirements.lock`, then start it again. Keep the same data directory and browser address to retain browser authorization. To configure Leneda, run `(umask 077; cp -n .env.example .env)` and edit `.env` locally.
 
-On macOS, `.venv/bin/python scripts/dashboard_service.py install` is available for automatic startup at sign-in. It creates a registration in `~/Library/LaunchAgents` and writes logs under `logs/` in the checkout. macOS privacy controls can prevent a background service from accessing Desktop or Documents. Run `install` again to restart it after updates, or use `uninstall` from the installed checkout before switching to foreground mode or moving the checkout.
+On macOS, stop any foreground dashboard and run `.venv/bin/python scripts/dashboard_service.py install` once for automatic startup at sign-in. Use `install --no-open` if you have already authorized your browser. The installer checks that the app is responding. Then open [the local address](http://127.0.0.1:8501/) in Chrome without a Terminal window. The macOS registration is in `~/Library/LaunchAgents` and the logs are in `logs/` inside the checkout. If your data directory is set via `UTILITIES_DATA_DIR` in your shell, the service retains that path. macOS privacy controls can prevent a background service from accessing Desktop or Documents. Run `install` again to restart it after updates, or use `uninstall` before moving the checkout.
 
 Use a private browser profile in your operating system account. To revoke all browser authorizations, stop the app, remove `.dashboard-owner` inside the data directory, start the app again and run `open`. Treat this file like a credential when backing up.
 
 ## Income
 
-Income tracks recorded monthly payroll and the effect of each earning, deduction,
-credit, recalculation and after-net adjustment. Month-over-month changes require
-consecutive statements. Year-over-year net-pay changes compare matching months.
-The annual certificate checks show the difference between each available
-certificate total and the sum of 12 monthly statements.
+Income shows monthly pay trends, payroll components and annual totals in charts.
+Select a payslip month to compare its earnings, deductions and adjustments.
+Month-over-month changes require consecutive statements. Year-over-year net-pay
+changes compare matching months. Certificate tiles report the difference between
+each available certificate and the sum of 12 monthly statements.
 
 Import PDFs locally from the applicable payroll layout:
 
@@ -57,6 +57,17 @@ the original PDFs for future imports. Import the complete source collection to
 rebuild the history. The ledger contains payroll values and local filenames and
 belongs outside Git. Income is served through the dashboard’s existing local
 owner authorization.
+
+## Timeline dates
+
+Supplier changes appear on utility charts, including shared electricity. A bill
+with explicit provider metadata supplies the first billed period for a new
+provider. Confirmed contract dates or private records can be stored in
+`data/timeline.json`. The top-level keys are `electricity`, `gas`, `investments`,
+`income`, and `vehicle`. Each holds a list of objects with `date` (`YYYY-MM-DD`
+or `YYYY-MM` when only the month is known), `label`, and an optional `note`.
+The app also marks the first documented Copernico SIM investment. **Timeline
+dates** under a chart shows the source or precision when provided.
 
 ## Add records
 

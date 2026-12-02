@@ -21,7 +21,13 @@ button, input, select { font: inherit; }
 .nav-link.active { box-shadow: inset 3px 0 var(--primary); }
 .nav-link .icon { opacity: .84; }
 .nav-link.active .icon { color: var(--primary); }
-.icon-budget, .icon-income { font-weight: 700; text-align: center; }
+.icon-income { display: inline-grid; place-items: center; font-weight: 700; }
+.icon-budget { display: inline-flex; }
+.icon-budget::before, .icon-budget::after {
+  content: ""; width: 50%; height: 100%; background: currentColor;
+  clip-path: polygon(50% 6%, 100% 36%, 67% 36%, 67% 85%, 33% 85%, 33% 36%, 0 36%);
+}
+.icon-budget::after { transform: rotate(180deg); }
 .sidebar-footer {
   margin-block-start: auto;
   padding: var(--space-4);
@@ -78,6 +84,9 @@ body[data-nav="compact"] .nav-link { justify-content: center; }
   padding: calc(56px + var(--space-5)) clamp(1rem, 2.1vw, 2rem) 4rem;
 }
 .heading { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: .75rem; margin-bottom: var(--space-4); }
+#page-title { display: flex; align-items: center; gap: .65rem; }
+#page-title .icon { color: var(--primary); }
+#page-title .icon-income { font-size: 1.45rem; }
 h1, h2 { margin: 0; line-height: 1.25; }
 h1 { font-size: clamp(1.55rem, 2.8vw, 2rem); font-weight: 650; letter-spacing: -.025em; }
 h2, .card-title { font-size: 1rem; }
@@ -204,6 +213,9 @@ input[type=file] { width: min(22rem, 100%); }
 .chart-card h2 { position: relative; flex: 1 1 auto; min-width: 0; margin: 0; font-size: 1.05rem; }
 .chart-measure { padding: .3rem .55rem; border: 1px solid var(--control-border); border-radius: var(--radius); background: var(--control-bg); color: var(--text); font-size: .875rem; }
 .chart-card .plot { width: 100%; height: clamp(17rem, 28vw, 23rem); }
+.chart-milestones { color: var(--text-secondary); font-size: .79rem; }
+.chart-milestones summary { cursor: pointer; }
+.chart-milestones ul { padding-inline-start: 1.15rem; margin-block: .35rem 0; }
 .comparison-chart { margin-top: var(--space-4); }
 .comparison-chart .plot { height: clamp(17rem, 30vw, 27rem); }
 .reading-cutoff { margin: 0 0 .65rem; color: var(--text-secondary); font-size: .85rem; }
@@ -295,3 +307,7 @@ input[type=file] { width: min(22rem, 100%); }
 
 .income-month-heading { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: .75rem; }
 .income-month-heading select { margin-inline-start: .5rem; }
+.income-breakdown { display: grid; gap: .85rem; }
+.income-breakdown .tiles { margin-top: 0; }
+.income-breakdown .plot { height: clamp(17rem, var(--income-chart-height, 44vw), 38rem); }
+.income-basis { margin: 0; }

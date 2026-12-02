@@ -120,7 +120,24 @@ def _historical_peaks(readings, latest):
     }
 
 
-def summarize(frame, kind):
+def supplier_markers(changes, cutoff, period):
+    stamp = cutoff.strftime("%Y-%m-%d")
+    start = {"day": stamp, "month": stamp[:7] + "-01", "year": stamp[:4] + "-01-01"}[period]
+    labels = PERIODS[period][2]
+    markers = []
+    for entry in changes:
+        day = entry["date"]
+        if day > stamp:
+            break
+        if day <= start:
+            markers = [{**entry, "category": labels[0]}]
+        elif period != "day" and (len(day) == 10 or period == "year"):
+            category = month_abbr[int(day[5:7])] if period == "year" else str(int(day[8:10]))
+            markers.append({**entry, "category": category})
+    return markers
+
+
+def summarize(frame, kind, supplier_changes=()):
     if "source" in frame:
         frame = frame.loc[~frame.source.astype("string").str.contains("invoice", case=False, na=False)]
     readings, unit = _readings(frame, kind)
@@ -150,6 +167,7 @@ def summarize(frame, kind):
             "title": f"{period.title()} consumption",
             "glossary": "The card total includes all readings. The consumption comparison uses calendar intervals measured in both years. Without a match, the chart shows the current series.",
             "axes": [unit], "categories": labels, "comparison": True,
+            "milestones": supplier_markers(supplier_changes, latest, period),
             "series": [
                 {"name": f"{latest.year} consumption", "type": series_type, "points": current_points},
             ],

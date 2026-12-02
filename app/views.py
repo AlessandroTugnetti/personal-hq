@@ -1,7 +1,7 @@
 """Private dashboard views built from the existing canonical datasets."""
 from __future__ import annotations
 
-from app import car_module as car, consumption, plots
+from app import car_module as car, consumption, milestones, plots
 from config.settings import load_settings
 from utils.car_data import load_car_data, load_current_tyres, load_recorded_parts
 from utils.contract_details import latest_contract_details
@@ -34,7 +34,13 @@ def status():
 
 def energy(query):
     kind = energy_kind(query.get("kind", "electricity"))
-    return {**consumption.summarize(load_energy_data(kind), kind), "timezone": load_settings().timezone}
+    supplier = load_electricity_bills_data() if kind == "electricity" else load_gas_bills_data()
+    changes = milestones.supplier_milestones(supplier, milestones.local_milestones(kind))
+    return consumption_view(kind, changes)
+
+
+def consumption_view(kind, changes):
+    return {**consumption.summarize(load_energy_data(kind), kind, changes), "timezone": load_settings().timezone}
 
 
 def bill_frames(kind):
@@ -112,13 +118,18 @@ def bills(query):
                     (plots.build_gas_advance_tariff_plot, "Gas unit rates and recurring charges recorded on annual invoices."),
                     (plots.build_gas_bills_decomposition_figure, "Invoice components including gas, advances and the remaining settlement."),
                 )
+    changes = milestones.supplier_milestones(next(iter(frames.values())), milestones.local_milestones(kind))
+    for figure in figures:
+        milestones.annotate(figure, changes, active_at_start=True, date_axis=True)
     return {"figures": figures, "contracts": [contract for contract in contracts if contract],
+            "supplierTimeline": changes,
             "message": "" if figures else f"No {kind} invoices yet."}
 
 
 def utilities(query):
     billing = bills(query)
-    return {"consumption": energy(query), **billing}
+    kind = energy_kind(query.get("kind", "electricity"))
+    return {"consumption": consumption_view(kind, billing.pop("supplierTimeline")), **billing}
 
 
 def vehicle(query):
@@ -126,13 +137,15 @@ def vehicle(query):
     mode = query.get("view", "overview")
     if mode not in {"overview", "fueling", "maintenance", "tasks"}:
         raise ValueError("Choose a supported vehicle view.")
-    return {
-        "metrics": car.vehicle_metrics(data),
-        "figures": bill_charts((data,),
+    figures = bill_charts((data,),
             (car._odometer_figure, "Mileage recorded on the odometer. Each date shows the reading logged for that visit."),
             (car._fueling_figure, "Choose litres bought, the amount paid or the price per litre. Each bar represents one refueling."),
             (car._maintenance_figure, "Monthly sum of recorded service and repair costs since purchase."),
-        ),
+    )
+    milestones.annotate(figures[0], milestones.local_milestones("vehicle"), include_earlier=True, date_axis=True)
+    return {
+        "metrics": car.vehicle_metrics(data),
+        "figures": figures,
         "tasks": car.vehicle_tasks(data),
         "parts": car.vehicle_parts(load_current_tyres(), load_recorded_parts()),
     }

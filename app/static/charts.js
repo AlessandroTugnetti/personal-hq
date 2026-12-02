@@ -20,6 +20,33 @@ function monthLabel(value) {
   return match ? `${match[1]} ${months[Number(match[2]) - 1]}` : value;
 }
 
+function chartMilestones(figure) {
+  const categories = figure.categories;
+  const events = (figure.milestones ?? []).toSorted((left, right) => left.date.localeCompare(right.date));
+  if (!categories.length || !events.length) return [];
+  if (events.every((entry) => entry.category != null)) {
+    return events.filter((entry) => categories.includes(entry.category));
+  }
+  const start = categories[0];
+  const end = categories.at(-1);
+  if (!/^\d{4}-\d{2}(-\d{2})?$/.test(start) || !/^\d{4}-\d{2}(-\d{2})?$/.test(end)) return [];
+  let initial;
+  const visible = [];
+  for (const entry of events) {
+    const date = entry.date.slice(0, end.length);
+    if (date > end) break;
+    if (date < start && figure.activeMilestone) {
+      initial = {...entry, category: start};
+    } else if (date >= start || (figure.timeline && figure.earlierMilestones)) {
+      const category = figure.timeline ? entry.date
+        : categories.find((label) => label >= date);
+      if (category != null) visible.push({...entry, category});
+    }
+  }
+  if (initial && visible[0]?.category !== start) visible.unshift(initial);
+  return visible;
+}
+
 function clearDashboardCharts(container) {
   for (const [node, chart] of charts) {
     if (!container.contains(node)) continue;
@@ -40,6 +67,7 @@ async function renderDashboardCharts(container, figures, cancelled) {
   const library = await chartLibrary;
   if (cancelled()) return;
   for (const figure of figures) {
+    const milestones = chartMilestones(figure);
     const card = document.createElement("section");
     card.className = "card chart-card";
     const heading = document.createElement("h2");
@@ -65,9 +93,25 @@ async function renderDashboardCharts(container, figures, cancelled) {
     card.append(header);
     const plot = document.createElement("div");
     plot.className = "plot";
+    if (figure.horizontal) plot.style.setProperty("--income-chart-height", `${figure.categories.length * 2.15 + 5}rem`);
     plot.setAttribute("role", "img");
     plot.setAttribute("aria-label", figure.title);
     card.append(plot);
+    if (milestones.length) {
+      const details = document.createElement("details");
+      details.className = "chart-milestones";
+      const summary = document.createElement("summary");
+      summary.textContent = "Timeline dates";
+      const dates = document.createElement("ul");
+      for (const {date, label, note} of milestones) {
+        const row = document.createElement("li");
+        const dateLabel = date.length === 7 ? monthLabel(date) : date;
+        row.textContent = `${dateLabel} · ${label}${note ? ` · ${note}` : ""}`;
+        dates.append(row);
+      }
+      details.append(summary, dates);
+      card.append(details);
+    }
     container.append(card);
     const chart = library.init(plot, null, {renderer: "canvas"});
     charts.set(plot, chart);
@@ -84,18 +128,40 @@ async function renderDashboardCharts(container, figures, cancelled) {
       const showMeasure = () => {
         const series = measures[Number(select.value)];
         plot.setAttribute("aria-label", `${figure.title}, ${series.name}`);
-        chart.setOption(chartOptions({...figure, series: [series], axes: series.unit ? [series.unit] : figure.axes}), {notMerge: true});
+        chart.setOption(chartOptions({...figure, series: [series], axes: series.unit ? [series.unit] : figure.axes}, milestones), {notMerge: true});
       };
       select.addEventListener("change", showMeasure);
       showMeasure();
     } else {
-      chart.setOption(chartOptions(figure));
+      chart.setOption(chartOptions(figure, milestones));
     }
     resizeCharts.observe(plot);
   }
 }
 
-function chartOptions(figure) {
+function milestoneSeries(figure, milestones) {
+  if (!milestones.length) return [];
+  const start = figure.timeline ? Date.parse(milestones[0].category) : 0;
+  const first = figure.timeline ? Date.parse(figure.categories[0]) : 0;
+  const last = figure.timeline ? Date.parse(figure.categories.at(-1)) : figure.categories.length - 1;
+  const axisStart = Math.min(start, first);
+  return [{
+    name: "Timeline dates", type: "line", data: [], silent: true, z: 2,
+    markLine: {
+      silent: true, symbol: "none", lineStyle: {color: "#91a4bb", width: 1, type: "dashed", opacity: 0.62},
+      data: milestones.map((entry, index) => {
+        const x = figure.timeline ? Date.parse(entry.category) : figure.categories.indexOf(entry.category);
+        const rightHalf = x > axisStart + (last - axisStart) / 2;
+        return {xAxis: figure.timeline ? x : entry.category,
+          label: {show: true, formatter: () => entry.label, position: "end", color: "#b3c2d5",
+            fontSize: 10, align: rightHalf ? "right" : "left", verticalAlign: "bottom",
+            offset: [rightHalf ? -4 : 4, -(index % 2) * 13], width: 128, overflow: "truncate"}};
+      }),
+    },
+  }];
+}
+
+function chartOptions(figure, milestones = []) {
   const unit = figure.series[0]?.unit;
   const timeline = figure.timeline;
   const dayLabel = (value) => new Date(value).toISOString().slice(0, 10);
@@ -104,43 +170,53 @@ function chartOptions(figure) {
     : figure.month_ticks ? (value) => shortMonth.format(new Date(value + "-01")) : monthLabel;
   const pointerLabel = ({value}) => timeline ? dayLabel(value) : unit || figure.day_ticks ? value : monthLabel(value);
   const format = unit === "€/L" ? priceFormat : amountFormat;
-  return {
-  color: figure.budget ? ["#48d8b4", "#a497fd", "#f6b477"] : ["#41d9b6", "#9aabf1", "#ffbe72", "#f390a0", "#85c7ed", "#c6a8f7"],
-  useUTC: Boolean(timeline),
-  animationDuration: matchMedia("(prefers-reduced-motion: reduce)").matches ? 0 : 280,
-  textStyle: {fontFamily: "system-ui, sans-serif", color: "#a9b7c8"},
-    grid: {left: 12, right: 14, top: figure.comparison ? 54 : 38, bottom: 20, outerBoundsMode: "same"},
-  legend: figure.series.length > 1 ? {
-      type: figure.comparison ? "plain" : "scroll", top: 0, left: 8, right: 8, icon: "roundRect",
-    textStyle: {color: "#d0d9e6"}, pageTextStyle: {color: "#a9b7c8"},
-  } : undefined,
-  tooltip: {
-    trigger: "axis", renderMode: "richText", confine: true, backgroundColor: "#182536",
-    borderColor: "#35445a", textStyle: {color: "#edf2f7"},
-    axisPointer: {label: {formatter: pointerLabel}},
-    valueFormatter: (point) => {
-        const value = Array.isArray(point) ? point[1] : point;
-        if (value == null || value === "-") return "No reading";
-        return unit ? `${format.format(value)} ${unit}` : format.format(value);
-      },
-  },
-  xAxis: {
-    type: timeline ? "time" : "category", data: timeline ? undefined : figure.categories,
-    boundaryGap: timeline ? ["0%", "0%"] : figure.series.some((series) => series.type === "bar"),
-    axisLabel: {hideOverlap: true, color: "#a9b7c8", formatter: timeline ? (value) => monthLabel(dayLabel(value)) : showDate},
+  const categoryAxis = {
+    type: "category", data: figure.categories,
+    boundaryGap: figure.series.some((series) => series.type === "bar"),
+    axisLabel: {hideOverlap: true, color: "#a9b7c8", formatter: showDate,
+      width: figure.horizontal ? 132 : undefined, overflow: figure.horizontal ? "truncate" : undefined},
     axisLine: {lineStyle: {color: "#3a4961"}},
     axisTick: {show: false},
     axisPointer: {lineStyle: {color: "#7585a0", type: "dashed"}, label: {formatter: pointerLabel}},
-  },
-  yAxis: figure.axes.map((axis, index) => ({
+  };
+  const values = figure.axes.map((axis, index) => ({
     type: "value", name: axis, nameTextStyle: {color: "#a9b7c8"},
     axisLabel: {color: "#a9b7c8", formatter: figure.budget ?
       (value) => `${compactAmount.format(value)}${index === 1 ? "%" : ""}` : undefined},
     splitLine: {show: index === 0, lineStyle: {color: "#29384c"}},
     min: figure.comparison ? 0 : undefined,
-      max: figure.axisMaxima?.[index] ?? undefined,
-  })),
-  series: figure.series.map((series, index) => ({
+    max: figure.axisMaxima?.[index] ?? undefined,
+  }));
+  const firstDate = Date.parse(figure.categories[0]);
+  const earlierDate = milestones.length && Date.parse(milestones[0].category);
+  return {
+  color: figure.budget ? ["#48d8b4", "#a497fd", "#f6b477"] : ["#41d9b6", "#9aabf1", "#ffbe72", "#f390a0", "#85c7ed", "#c6a8f7"],
+  useUTC: Boolean(timeline),
+  animationDuration: matchMedia("(prefers-reduced-motion: reduce)").matches ? 0 : 280,
+  textStyle: {fontFamily: "system-ui, sans-serif", color: "#a9b7c8"},
+    grid: {left: 12, right: 14, top: milestones.length ? 76 : figure.comparison ? 54 : 38,
+      bottom: 20, outerBoundsMode: "same"},
+  legend: figure.series.length > 1 ? {
+      type: figure.comparison ? "plain" : "scroll", top: 0, left: 8, right: 8, icon: "roundRect",
+    data: figure.series.map(({name}) => name),
+    textStyle: {color: "#d0d9e6"}, pageTextStyle: {color: "#a9b7c8"},
+  } : undefined,
+  tooltip: {
+    trigger: "axis", renderMode: "richText", confine: true, backgroundColor: "#182536",
+    borderColor: "#35445a", textStyle: {color: "#edf2f7"},
+    valueFormatter: (point) => {
+        const value = Array.isArray(point) ? point[1] : point;
+        if (value == null || value === "-") return "No reading";
+        return figure.eur ? euroTooltip.format(value) : unit ? `${format.format(value)} ${unit}` : format.format(value);
+      },
+  },
+  xAxis: figure.horizontal ? values[0] : timeline ? {
+    ...categoryAxis, type: "time", data: undefined, boundaryGap: ["2%", "2%"],
+    min: earlierDate && earlierDate < firstDate ? earlierDate - 86400000 : undefined,
+    axisLabel: {...categoryAxis.axisLabel, formatter: (value) => monthLabel(dayLabel(value))},
+  } : categoryAxis,
+  yAxis: figure.horizontal ? {...categoryAxis, inverse: true} : values,
+  series: [...figure.series.map((series, index) => ({
     markLine: series.reference && figure.categories.length === 1 ? {
       data: [{yAxis: series.points[0]}], silent: true, symbol: "none", label: {show: false},
       lineStyle: {type: "dashed", opacity: series.opacity ?? 1},
@@ -162,6 +238,6 @@ function chartOptions(figure) {
       opacity: series.opacity ?? 1,
     },
     areaStyle: (figure.comparison || (figure.day_ticks && series.type === "line")) && index === 0 ? {opacity: 0.12} : undefined,
-  })),
+  })), ...milestoneSeries(figure, milestones)],
   };
 }

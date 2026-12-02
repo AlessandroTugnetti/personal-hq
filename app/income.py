@@ -3,6 +3,7 @@ from collections import defaultdict
 import json
 
 from config.paths import get_paths
+from app.milestones import local_milestones
 
 
 def month_key(serial):
@@ -102,4 +103,7 @@ def overview(query):
             ledger = json.load(file)
     except FileNotFoundError:
         return {"message": "No payroll records have been imported on this computer."}
-    return payroll_view(ledger, query.get("period"))
+    view = payroll_view(ledger, query.get("period"))
+    if "history" in view:
+        view["milestones"] = local_milestones("income")
+    return view

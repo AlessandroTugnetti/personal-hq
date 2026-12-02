@@ -998,51 +998,59 @@ function showInvestmentRecords(data, output) {
 const incomeMoney = (cents) => cents == null ? "—" : euros.format(cents / 100);
 const incomeChange = (cents) => cents > 0 ? "+" + incomeMoney(cents) : incomeMoney(cents);
 
-function showIncomeDetails(data, output) {
+function incomeSeries(name, points, type = "line") {
+  return {name, type, points: points.map((amount) => amount == null ? null : amount / 100)};
+}
+
+async function showIncomeDetails(data, output, cancelled) {
   const {comparison, history} = data;
-  const panel = element("section", undefined, "card panel investment-panel");
+  const panel = element("section", undefined, "card panel income-breakdown");
   const heading = element("div", undefined, "income-month-heading");
   const options = Object.fromEntries(history.filter((row) => row.amounts).toReversed()
-    .map(({period}) => [period, monthLabel(period + "-01")]));
+    .map(({period}) => [period, monthLabel(period)]));
   const picker = field("period", "Payslip month", options, comparison.period);
   picker.querySelector("select").onchange = (event) => {
     openView("income", {period: event.target.value});
   };
   heading.append(element("h2", "Payslip breakdown"), picker);
-  panel.append(heading);
-  const previous = comparison.previous;
-  const explainer = previous
-    ? `Changes show each line’s effect on pay versus ${options[previous]}.`
-    : "A month-over-month comparison needs a statement for the previous calendar month.";
-  panel.append(element("p", explainer, "reading-cutoff"));
-  const t = comparison.totals;
+  const {totals: amounts, previous, lines} = comparison;
+  const selected = history.find(({period}) => period === comparison.period);
   const tiles = element("div", undefined, "tiles");
   showTiles(tiles, {
-    "Gross pay": {value: incomeMoney(t.gross)},
-    "Net before adjustments": {value: incomeMoney(t.net)},
-    "Net paid": {value: incomeMoney(t.paid)},
+    "Gross pay": {value: incomeMoney(amounts.gross)},
+    "Net before adjustments": {value: incomeMoney(amounts.net)},
+    "Net paid": {value: incomeMoney(amounts.paid),
+      detail: previous ? `${incomeChange(selected.change)} vs ${options[previous]}` : undefined},
   });
-  const bases = [`Subject to contributions ${incomeMoney(t.contribution_total)}`,
-    `taxable pay ${incomeMoney(t.taxable)}`];
-  if (t.taxable_np != null) bases.push(`non-periodic taxable pay ${incomeMoney(t.taxable_np)}`);
-  if (t.tax_exemptions) bases.push(`tax exemptions ${incomeMoney(t.tax_exemptions)}`);
+  const bases = [`Subject to contributions ${incomeMoney(amounts.contribution_total)}`,
+    `taxable pay ${incomeMoney(amounts.taxable)}`];
+  if (amounts.taxable_np != null) bases.push(`non-periodic taxable pay ${incomeMoney(amounts.taxable_np)}`);
+  if (amounts.tax_exemptions) bases.push(`tax exemptions ${incomeMoney(amounts.tax_exemptions)}`);
   if (comparison.salary_index) bases.push(`salary index ${comparison.salary_index}`);
-  const rows = comparison.lines.map((line) => {
-    const details = [];
-    if (!line.present) details.push("Absent this month");
-    if (line.present && line.quantity != null) details.push(
-      `${unitCount.format(Number(line.quantity))} × ${incomeMoney(line.unit_value)}`);
-    if (line.present && line.rate != null) details.push(
-      `${line.rate}% on ${incomeMoney(line.base)}`);
-    return [line.label, line.group, details.join(" · ") || "—",
-      incomeMoney(line.amount), incomeChange(line.change)];
-  });
-  const change = history.find((row) => row.period === comparison.period).change;
-  rows.push([element("strong", "Net paid"), "Total", "—",
-    element("strong", incomeMoney(t.paid)), element("strong", incomeChange(change))]);
-  panel.append(tiles, element("p", bases.join(" · "), "reading-cutoff"),
-    scrollableTable("Payslip breakdown", ["Component", "Group", "Basis", "Cash effect", "Change"], rows));
+  const chart = element("div");
+  panel.append(heading, tiles, element("p", bases.join(" · "), "reading-cutoff income-basis"), chart);
+  const basis = lines.filter((line) => line.present && (line.quantity != null || line.rate != null));
+  if (basis.length) {
+    const details = element("details", undefined, "chart-milestones");
+    const list = element("ul");
+    for (const line of basis) {
+      const inputs = [];
+      if (line.quantity != null) inputs.push(`${unitCount.format(Number(line.quantity))} × ${incomeMoney(line.unit_value)}`);
+      if (line.rate != null) inputs.push(`${line.rate}% on ${incomeMoney(line.base)}`);
+      list.append(element("li", `${line.label} · ${inputs.join(" · ")}`));
+    }
+    details.append(element("summary", "How amounts were calculated"), list);
+    panel.append(details);
+  }
   output.append(panel);
+  const ordered = [...lines].sort((a, b) => a.group.localeCompare(b.group) || Math.abs(b.amount) - Math.abs(a.amount));
+  const series = [incomeSeries(options[comparison.period], ordered.map(({amount}) => amount), "bar")];
+  if (previous) series.push(incomeSeries(options[previous], ordered.map(({amount, change}) => amount - change), "bar"));
+  await renderDashboardCharts(chart, [{
+    title: "Earnings, deductions and adjustments", axes: ["EUR"], horizontal: true, eur: true,
+    categories: ordered.map(({label}) => label), series,
+    glossary: "Each bar shows how a payslip line affects payment. Negative amounts reduce pay.",
+  }], cancelled);
 }
 
 async function showIncome(data, output, cancelled) {
@@ -1050,52 +1058,57 @@ async function showIncome(data, output, cancelled) {
   const {history, annual} = data;
   const latest = history.at(-1);
   const tiles = element("div", undefined, "tiles");
-  const period = monthLabel(latest.period + "-01");
+  const period = monthLabel(latest.period);
   showTiles(tiles, {
     "Latest net paid": {value: incomeMoney(latest.amounts.paid),
       detail: latest.change == null ? period : `${period} · ${incomeChange(latest.change)} vs prior month`},
     "Latest base salary": {value: incomeMoney(latest.amounts.base), detail: period},
     "Payslip coverage": {value: `${data.month_count} months`,
-      detail: `${monthLabel(data.start + "-01")} to ${monthLabel(data.end + "-01")}`},
+      detail: `${monthLabel(data.start)} to ${monthLabel(data.end)}`},
   });
   const grid = element("div", undefined, "charts-grid");
-  const categories = history.map(({period}) => monthLabel(period + "-01"));
-  output.append(tiles, grid);
-  showIncomeDetails(data, output);
-  investmentTable("Annual payroll", ["Year", "Months", "Base salary", "Other gross earnings", "Gross pay",
-    "Social contributions", "Withholding", "Tax credits", "Recalculations", "Net before adjustments",
-    "After-net adjustments", "Net paid", "Net paid YoY"], annual.map(({year, months, amounts, matched_months, paid_change}) => [
-    String(year), `${months} / 12`, ...["base", "other_earnings", "gross", "social", "withholding", "credits",
-      "recalculations", "net", "after_net", "paid"].map((key) => incomeMoney(amounts?.[key])),
-    matched_months ? `${incomeChange(paid_change)} · ${matched_months} matching months` : "—",
-  ]), output);
-  investmentTable("Monthly payroll history", ["Month", "Base salary", "Gross pay", "Social contributions",
-    "Withholding", "Tax credits", "Net paid", "Change"], history.toReversed().map(({period, amounts, change}) => [
-    monthLabel(period + "-01"), ...["base", "gross", "social", "withholding", "credits", "paid"]
-      .map((key) => incomeMoney(amounts?.[key])), incomeChange(change),
-  ]), output, {collapsed: true, note: "Gaps in statement coverage appear without amounts."});
-  const fields = {gross: "Gross pay", taxable: "Taxable pay", withholding: "Income tax withheld"};
-  const checks = annual.flatMap(({year, amounts, difference, certificate}) => Object.entries(certificate).map(([key, value]) => [
-    String(year), fields[key], incomeMoney(value), incomeMoney(amounts?.[key]), incomeChange(difference[key]),
-  ]));
-  if (checks.length) investmentTable("Annual certificate checks",
-    ["Year", "Measure", "Certificate", "Monthly statements", "Difference"], checks, output,
-    {collapsed: true, note: "Differences compare the 12 monthly statements with the extracted certificate totals."});
-  investmentTable("Imported documents", ["Local file", "Classification"], data.documents.map(({source, kind}) => [source, kind]),
-    output, {collapsed: true, note: "The payroll charts use monthly statements. Certificates provide annual cross-checks."});
-  const series = [
-    {name: "Base salary", type: "line", points: history.map(({amounts}) => amounts ? amounts.base / 100 : null)},
-    {name: "Gross pay", type: "line", points: history.map(({amounts}) => amounts ? amounts.gross / 100 : null)},
-    {name: "Net paid", type: "line", points: history.map(({amounts}) => amounts ? amounts.paid / 100 : null)},
+  const monthly = {axes: ["EUR"], eur: true, categories: history.map(({period}) => period),
+    milestones: data.milestones, activeMilestone: true};
+  const years = annual.filter(({months}) => months).toReversed();
+  const totals = [
+    ["Gross pay", "gross"], ["Net paid", "paid"], ["Base salary", "base"], ["Other gross earnings", "other_earnings"],
+    ["Social contributions", "social"], ["Withholding", "withholding"], ["Tax credits", "credits"],
+    ["Recalculations", "recalculations"], ["Net before adjustments", "net"], ["After-net adjustments", "after_net"],
   ];
-  await renderDashboardCharts(grid, [
-    {title: "Pay over time", axes: ["EUR"], categories, series},
-    {title: "Payroll components over time", axes: ["Cash effect · EUR"], categories,
+  output.append(tiles, grid);
+  const payroll = renderDashboardCharts(grid, [
+    {...monthly, title: "Pay over time",
+      series: totals.slice(0, 3).map(([label, key]) => incomeSeries(label, history.map(({amounts}) => amounts?.[key])))},
+    {...monthly, title: "Payroll components over time",
       glossary: "Negative amounts reduce the payment. Missing payslips leave a gap in the chart.",
-      seriesPicker: "Payroll component", series: data.components.map(({label, points}) => ({
-        name: label, type: "line", points: points.map((amount) => amount == null ? null : amount / 100),
-      }))},
+      seriesPicker: "Payroll component", series: data.components.map(({label, points}) => incomeSeries(label, points))},
+    {...monthly, title: "Change in net pay", glossary: "Change from the previous calendar month, where both payslips are available.",
+      series: [incomeSeries("Net pay change", history.map(({change}) => change), "bar")]},
+    {title: "Annual payroll", axes: ["EUR"], eur: true, seriesPicker: "Annual measure",
+      glossary: "Each total covers only the months shown. Year-over-year changes use the same calendar months in both years.",
+      categories: years.map(({year, months}) => `${year} · ${months}/12`),
+      series: [...totals.map(([label, key]) => incomeSeries(label, years.map(({amounts}) => amounts[key]), "bar")),
+        incomeSeries("Net paid change vs prior year", years.map(({paid_change}) => paid_change), "bar")]},
   ], cancelled);
+  const payslip = showIncomeDetails(data, output, cancelled);
+  const checked = annual.filter(({certificate}) => Object.keys(certificate).length);
+  if (checked.length) {
+    const panel = element("section", undefined, "card panel");
+    const checks = element("div", undefined, "tiles");
+    const labels = {gross: "Gross pay", taxable: "Taxable pay", withholding: "Tax withheld"};
+    showTiles(checks, Object.fromEntries(checked.map(({year, months, certificate, difference}) => {
+      const fields = Object.keys(certificate);
+      const complete = months === 12;
+      const mismatches = fields.filter((key) => difference[key] !== 0);
+      const value = !complete ? `${months}/12 payslips` : mismatches.length ? "Difference found" : "Totals match";
+      const detail = complete ? fields.map((key) => `${labels[key]} ${incomeChange(difference[key])}`).join(" · ")
+        : "A full year is needed to compare totals";
+      return [String(year), {value, detail}];
+    })));
+    panel.append(element("h2", "Annual certificate checks"), checks);
+    output.append(panel);
+  }
+  await Promise.all([payroll, payslip]);
 }
 
 async function display() {
@@ -1121,12 +1134,12 @@ async function display() {
   for (const link of byId("dashboard-bar").querySelectorAll("nav a")) {
     const active = link.hash === `#${next}`;
     link.classList.toggle("active", active);
-    if (active) link.setAttribute("aria-current", "page");
-    else link.removeAttribute("aria-current");
+    if (active) {
+      link.setAttribute("aria-current", "page");
+      byId("page-title").replaceChildren(link.querySelector(".icon").cloneNode(true), link.querySelector(".nav-text").textContent);
+      byId("breadcrumb-section").textContent = link.querySelector(".nav-text").textContent;
+    } else link.removeAttribute("aria-current");
   }
-  const title = next[0].toUpperCase() + next.slice(1);
-  byId("page-title").textContent = title;
-  byId("breadcrumb-section").textContent = title;
   byId("sync").hidden = !utility;
   byId("refresh-progress").hidden = !utility || !byId("sync").disabled;
   utilityTabs.hidden = !utility;

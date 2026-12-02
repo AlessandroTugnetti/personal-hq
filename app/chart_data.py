@@ -57,6 +57,12 @@ def chart_data(figure):
     chart = {"title": layout.title.text or "", "glossary": metadata.get("glossary"),
             "timeline": metadata.get("timeline", False), "axes": axes,
             "categories": [label for label, _ in labels], "series": series}
+    if metadata.get("milestones"):
+        chart.update(milestones=metadata["milestones"], activeMilestone=metadata.get("active_milestone", False),
+                     earlierMilestones=metadata.get("earlier_milestones", False))
+        if metadata.get("date_axis"):
+            chart["timeline"] = all(occurrence == 0 and len(label) == 10 and label[4:5] == "-"
+                                    for label, occurrence in labels)
     for option in ("budget", "day_ticks", "month_ticks"):
         if metadata.get(option):
             chart[option] = True

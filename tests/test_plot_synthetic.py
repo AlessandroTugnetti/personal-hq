@@ -71,6 +71,43 @@ def test_contract_summary_preserves_provider_as_plain_text():
     assert result["provider"] == provider
 
 
+def test_supplier_timeline_keeps_documented_precision_and_detects_a_later_switch():
+    from app.milestones import supplier_milestones
+
+    frame = pd.DataFrame([
+        {"period_start": "2023-02-01", "account_json": '{"provider":"First supplier"}'},
+        {"period_start": "2024-06-01", "account_json": '{"provider":"Brand (Next supplier)"}'},
+        {"period_start": "2024-07-01", "account_json": '{"provider":"Brand (Next supplier)"}'},
+        {"period_start": "2024-08-01", "source": pd.NA},
+        {"period_start": "2025-01-03", "provider": "First supplier"},
+    ])
+    configured = [{"date": "2024-06", "label": "Next supplier", "note": "First billed month"}]
+
+    events = supplier_milestones(frame, configured)
+
+    assert [event["date"] for event in events] == ["2023-02-01", "2024-06", "2025-01-03"]
+    assert events[1] == configured[0]
+    assert events[0]["label"] == events[-1]["label"] == "First supplier"
+
+
+def test_consumption_timeline_preserves_prior_supplier_at_start_of_comparison():
+    from app.consumption import supplier_markers
+
+    changes = [
+        {"date": "2023-10-12", "label": "First supplier"},
+        {"date": "2024-02-12", "label": "Next supplier"},
+        {"date": "2024-03-03", "label": "Future supplier"},
+    ]
+    latest = pd.Timestamp("2024-02-25")
+
+    assert supplier_markers(changes, latest, "year") == [
+        {**changes[0], "category": "Jan"}, {**changes[1], "category": "Feb"},
+    ]
+    assert supplier_markers(changes, latest, "month") == [
+        {**changes[0], "category": "1"}, {**changes[1], "category": "12"},
+    ]
+
+
 def test_gas_consumption_uses_one_measured_unit_and_does_not_invent_percentages():
     from app.consumption import summarize
 

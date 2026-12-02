@@ -15,6 +15,7 @@ import sqlite3
 import pdfplumber
 import plotly.graph_objects as go
 
+from app.milestones import annotate, local_milestones
 from config.settings import load_settings
 
 ISIN = r"[A-Z]{2}[A-Z0-9]{9}[0-9]"
@@ -270,6 +271,14 @@ def pension_overview():
     }
 
 
+def copernico_start(positions, contributions):
+    dates = [position["subscribed"] for position in positions if position.get("subscribed")]
+    dates.extend(contributions)
+    if not dates:
+        return []
+    return [{"date": min(dates), "label": "Copernico SIM", "note": "First documented investment"}]
+
+
 def overview(query, bank_movements=()):
     if query.get("provider") == "pension":
         return pension_overview()
@@ -332,6 +341,9 @@ def overview(query, bank_movements=()):
         recorded.add_scatter(name="Position value", mode="lines", x=[row[0] for row in snapshots],
                              y=[float(row[1]) for row in snapshots])
         figures.append(recorded)
+    start = copernico_start((position for _, rows in statements for position in json.loads(rows)), contributions)
+    for figure in figures:
+        annotate(figure, start, include_earlier=True)
     return {
         "statement_day": statement_day, "total": str(total),
         "statement_history": statement_history,
@@ -404,7 +416,9 @@ def portfolio_overview(bank_movements):
         flow.add_bar(name="Invested", x=timeline, y=deposits)
         flow.add_bar(name="Withdrawn", x=timeline, y=withdrawals)
         flow.add_scatter(name="Cumulative net invested", x=timeline, y=net, mode="lines")
-        figures.append(flow)
+        starts = copernico_start(json.loads(statement[1]) if statement else (),
+                                 [day for provider, day, cents in bank_movements if provider == "copernico" and cents > 0])
+        figures.append(annotate(flow, [*starts, *local_milestones("investments")], include_earlier=True, date_axis=True))
 
     return {
         "total": str(total) if any(day for _, day, _ in sources.values()) else None,
